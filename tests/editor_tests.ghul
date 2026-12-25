@@ -1,0 +1,200 @@
+use default
+use IO.KeyCode
+
+run(content: string?, parts: LIST[IO.Key?][]) -> SESSION => SESSION(content, all(parts))
+
+save: LIST[IO.Key?] => pressed([control('s')])
+
+@test()
+a_file_is_shown_with_its_status() is
+    let s = run("one\n\ttwo\nthree", [])
+
+    assert s.shown =~ ["one", "    two", "three", "~", "~"]
+    assert s.status.starts_with("file")
+    assert s.terminal.row == 0 /\ s.terminal.column == 0
+    s.saved()
+si
+
+@test()
+typing_changes_the_file_only_when_saved() is
+    let s = run("world\n", [typed("hello ")])
+
+    assert s.shown[0] =~ "hello world"
+    assert s.status.contains("file *") /\ s.status.ends_with("1:7")
+    assert s.saved() =~ "world\n"
+
+    let t = run("world\n", [typed("hello "), save])
+
+    assert t.status.contains("saved")
+    assert t.saved() =~ "hello world\n"
+si
+
+@test()
+a_new_file_is_created_by_saving() is
+    let s = run(null, [typed("text"), save])
+
+    assert s.saved() =~ "text"
+si
+
+@test()
+enter_keeps_the_indentation_but_a_paste_has_its_own() is
+    assert run("    a", [pressed([plain(KeyCode.END)]), typed("\nb"), save]).saved() =~ "    a\n    b"
+    assert run("    a", [pressed([plain(KeyCode.END)]), pasted("\n  b\n  c"), save]).saved() =~ "    a\n  b\n  c"
+
+    // Enter with a key that doesn't type anything close behind it.
+    assert run("    a", [LIST[IO.Key?]([plain(KeyCode.END), plain(KeyCode.ENTER), plain(KeyCode.UP), null]), save]).saved() =~ "    a\n    "
+si
+
+@test()
+the_tab_key_goes_by_what_the_file_has() is
+    assert run("a", [typed("\t"), save]).saved() =~ "    a"
+    assert run("a:\n\tb\n", [typed("\t"), save]).saved() =~ "\ta:\n\tb\n"
+si
+
+@test()
+moving_up_and_down_keeps_the_column() is
+    let s = run("long line\nab\nanother", [
+        pressed([plain(KeyCode.END), plain(KeyCode.DOWN), plain(KeyCode.DOWN), plain(KeyCode.UP), plain(KeyCode.UP)])])
+
+    assert s.status.ends_with("1:10")
+    s.saved()
+si
+
+@test()
+words_and_the_ends_of_the_text() is
+    let s = run("one two.three\nlast", [pressed([control(KeyCode.RIGHT), control(KeyCode.RIGHT), control(KeyCode.RIGHT)])])
+    assert s.status.ends_with("1:9")
+    s.saved()
+
+    let t = run("one two\nlast", [pressed([control(KeyCode.END), control(KeyCode.LEFT), plain(KeyCode.LEFT)])])
+    assert t.status.ends_with("1:8")
+    t.saved()
+si
+
+@test()
+what_is_selected_is_shown_and_replaced() is
+    let keys = pressed([plain(KeyCode.RIGHT), shift(KeyCode.RIGHT), shift(KeyCode.DOWN)])
+    let s = run("abc\ndef", [keys])
+
+    assert s.shown[0] =~ "a[bc ]"
+    assert s.shown[1] =~ "[de]f"
+    s.saved()
+
+    assert run("abc\ndef", [keys, typed("X"), save]).saved() =~ "aXf"
+    assert run("abc\ndef", [keys, typed("X"), pressed([control('z')]), save]).saved() =~ "abc\ndef"
+si
+
+@test()
+copy_cut_and_paste() is
+    let line = pressed([shift(KeyCode.DOWN)])
+
+    assert run("a\nb\n", [line, pressed([control('c'), control(KeyCode.END), control('v')]), save]).saved() =~ "a\nb\na\n"
+    assert run("a\nb\n", [line, pressed([control('x'), control(KeyCode.END), control('v')]), save]).saved() =~ "b\na\n"
+    assert run("a\nb\n", [pressed([control('a'), plain(KeyCode.DELETE)]), save]).saved() =~ ""
+si
+
+@test()
+backspace_and_delete_join_lines() is
+    assert run("a\nb\nc", [pressed([plain(KeyCode.DOWN), plain(KeyCode.BACKSPACE)]), save]).saved() =~ "ab\nc"
+    assert run("a\nb\nc", [pressed([plain(KeyCode.END), plain(KeyCode.DELETE)]), save]).saved() =~ "ab\nc"
+    assert run("a", [pressed([plain(KeyCode.BACKSPACE)]), save]).saved() =~ "a"
+si
+
+@test()
+undo_and_redo_from_the_keys() is
+    assert run("", [typed("one\ntwo"), pressed([control('z')]), save]).saved() =~ "one\n"
+    assert run("", [typed("one"), pressed([control('z'), control('y')]), save]).saved() =~ "one"
+    assert run("", [pasted("one\ntwo\nthree"), pressed([control('z')]), save]).saved() =~ ""
+si
+
+@test()
+search_goes_on_from_the_end_and_back() is
+    let text = "Cat\nconcat\ncat"
+    let find = all([pressed([control('f')]), typed("cat")])
+
+    let s = run(text, [find])
+    assert s.shown[0] =~ "[Cat]"
+    assert s.status.starts_with("Find: cat")
+    s.saved()
+
+    let t = run(text, [find, pressed([plain(KeyCode.ENTER)])])
+    assert t.shown[1] =~ "con[cat]"
+    t.saved()
+
+    let u = run(text, [find, pressed([plain(KeyCode.F3), plain(KeyCode.F3), plain(KeyCode.F3)])])
+    assert u.shown[0] =~ "[Cat]"
+    u.saved()
+
+    let v = run(text, [find, pressed([shift(KeyCode.F3)])])
+    assert v.shown[2] =~ "[cat]"
+    v.saved()
+
+    // A capital matters.
+    let w = run("cat\nCat", [pressed([control('f')]), typed("Cat")])
+    assert w.shown[1] =~ "[Cat]"
+    w.saved()
+
+    let x = run(text, [pressed([control('f')]), typed("dog"), pressed([plain(KeyCode.ESCAPE)])])
+    assert x.status.ends_with("1:1")
+    x.saved()
+si
+
+@test()
+go_to_a_line() is
+    let s = run("a\nb\nc\nd\ne\nf\ng\nh", [pressed([control('g')]), typed("7\n")])
+
+    assert s.status.ends_with("7:1")
+    assert s.shown =~ ["c", "d", "e", "f", "g"]
+    s.saved()
+
+    let t = run("a\nb", [pressed([control('g')]), typed("99\n")])
+    assert t.status.ends_with("2:1")
+    t.saved()
+si
+
+@test()
+quitting_asks_about_changes() is
+    let quit = pressed([control('q')])
+
+    let s = run("a", [typed("b"), quit])
+    assert s.status.starts_with("Save the change")
+    s.saved()
+
+    assert run("a", [typed("b"), quit, typed("y"), typed("not typed"), save]).saved() =~ "ba"
+    assert run("a", [typed("b"), quit, typed("n"), save]).saved() =~ "a"
+    assert run("a", [typed("b"), quit, pressed([plain(KeyCode.ESCAPE)]), typed("c"), save]).saved() =~ "bca"
+    assert run("a", [quit, typed("b"), save]).saved() =~ "a"
+si
+
+@test()
+long_lines_scroll_sideways() is
+    let s = run("0123456789012345678901234567890123456789", [pressed([plain(KeyCode.END)])])
+
+    assert s.shown[0].ends_with("6789")
+    assert s.shown[0].length < 30
+    assert s.terminal.column == s.shown[0].length
+    s.saved()
+si
+
+@test()
+wide_characters_and_hidden_ones() is
+    let s = run("界a\u001B[31m\u202E", [pressed([plain(KeyCode.RIGHT)])])
+
+    assert s.shown[0] =~ "界a·[31m·"
+    assert s.terminal.column == 2
+    s.saved()
+
+    // A character that comes as two keys.
+    assert run("", [typed("🙂"), save]).saved() =~ "🙂"
+    assert run("", [pasted("a🙂b"), save]).saved() =~ "a🙂b"
+si
+
+@test()
+nothing_is_written_while_nothing_changes() is
+    let s = run("a", [])
+    let t = run("a", [repeat[IO.Key?](null, 4) |> LIST()])
+
+    assert t.terminal.writes == s.terminal.writes
+    s.saved()
+    t.saved()
+si

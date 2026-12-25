@@ -1,0 +1,445 @@
+namespace Editing is
+    use default
+
+    // What is being asked in the last row.
+    enum Question is
+        FIND,
+        LINE,
+        SAVE_BEFORE_QUIT,
+        SAVE_OVER
+    si
+
+    /// The editor: what each key does, and what the screen has.
+    ///
+    /// - document: the file to edit
+    /// - keys: where keys come from
+    /// - system: what the editor needs of the system
+    /// - write: writes text to the terminal
+    class EDITOR(document: DOCUMENT, keys: Keys, system: System, write: (string) -> void) is
+        // How long to wait for a key before the size is read again.
+        WAIT: int static => 250
+
+        // A key that comes this soon after Enter was pasted, not typed.
+        PASTE_WAIT: int static => 15
+
+        _document
+        _keys
+        _system
+        _screen: SCREEN
+
+        /// The cursor, the selection and what is shown.
+        view: VIEW
+
+        // The question that is open, and what was typed for it.
+        _question: Question?
+        _typed: string
+
+        // What was last looked for, and where the cursor was before that.
+        _wanted: string
+        _start: Position
+
+        _copied: string
+        _message: string
+        _is_quitting: bool
+        _is_done: bool
+
+        // A key that was read too soon, and the first half of a character that comes as two keys.
+        _held: IO.Key?
+        _half: char?
+
+        _tab: string
+
+        init(..) is
+            _screen = SCREEN(write)
+            view = VIEW(document.text)
+            _typed = ""
+            _wanted = ""
+            _copied = ""
+            _message = if document.is_new then "new file" else "Ctrl-S saves, Ctrl-Q quits" fi
+
+            // A file that is indented with tabs, such as a makefile, gets more of them.
+            _tab = if 0..document.text.count |> any(i => document.text[i].starts_with('\t')) then "\t" else "    " fi
+        si
+
+        /// Runs until the user quits or the input ends.
+        run() is
+            _measure()
+            _screen.open()
+
+            try
+                _draw()
+
+                while !_is_done do
+                    if let key = _read(WAIT) then
+                        _press(key)
+
+                        // Whatever is already waiting comes before the screen, so a paste is drawn once.
+                        while !_is_done /\ (_held? \/ _keys.is_waiting) do
+                            if let more = _read(0) then
+                                _press(more)
+                            else
+                                break
+                            fi
+                        od
+                    elif _keys.is_waiting then
+                        // A key came just after the wait, or the input has ended.
+                        if let late = _read(0) then
+                            _press(late)
+                        else
+                            return
+                        fi
+                    fi
+
+                    _measure()
+                    _draw()
+                od
+            finally
+                _screen.close()
+            yrt
+        si
+
+        _read(wait_ms: int) -> IO.Key? is
+            if let held = _held then
+                _held = null
+                return held
+            fi
+
+            return _keys.read(wait_ms)
+        si
+
+        _measure() is
+            let (columns, rows) = _system.size() ?? (columns = 80, rows = 24)
+
+            _screen.resize(max(columns, 10), max(rows, 2))
+        si
+
+        _press(key: IO.Key) is
+            _message = ""
+
+            try
+                if _question? then
+                    _answer(key)
+                elif let text = _text_of(key) then
+                    _type(text)
+                elif !_half? then
+                    _command(key)
+                fi
+            catch e: DocumentException
+                _message = e.message
+                _is_quitting = false
+            yrt
+        si
+
+        // The text that a key types, or null if it doesn't type any or only half a character.
+        _text_of(key: IO.Key) -> string? is
+            if key.control \/ key.alt then
+                return null
+            elif key.code == IO.KeyCode.ENTER then
+                return "\n"
+            elif key.code == IO.KeyCode.TAB /\ !key.shift then
+                return "\t"
+            elif key.code != IO.KeyCode.CHARACTER then
+                return null
+            elif key.character.is_high_surrogate then
+                _half = key.character
+                return null
+            fi
+
+            let half = _half
+
+            _half = null
+
+            return if half? then "{half}{key.character}" else "{key.character}" fi
+        si
+
+        // Types text, with all that is already waiting after it.
+        _type(first: string) is
+            let next = _read(if first =~ "\n" then PASTE_WAIT else 0 fi)
+
+            if !next? then
+                _type_one(first)
+                return
+            fi
+
+            let text = Text.StringBuilder()
+
+            text.append(first)
+
+            let key: IO.Key? mut = next
+
+            while let k = key do
+                if let more = _text_of(k) then
+                    text.append(more)
+                elif !_half? then
+                    _held = k
+                    break
+                fi
+
+                key = _keys.read(0)
+            od
+
+            let all = text.to_string()
+
+            if all =~ first then
+                _type_one(first)
+                return
+            fi
+
+            view.insert(all, if all.length > 2 \/ all.contains('\n') then ChangeKind.OTHER else ChangeKind.TYPING fi)
+        si
+
+        _type_one(text: string) is
+            if text =~ "\t" then
+                view.insert(_tab, ChangeKind.TYPING)
+            elif text =~ "\n" then
+                // The new line starts as far in as this one.
+                let line = view.text[view.from.line]
+                let spaces = line |> take_while(c => c == ' ' \/ c == '\t') |> take(view.from.column) |> string()
+
+                view.insert("\n{spaces}", ChangeKind.OTHER)
+            else
+                view.insert(text, ChangeKind.TYPING)
+            fi
+        si
+
+        _command(key: IO.Key) is
+            let page = max(1, _rows - 1)
+
+            case key.code
+            when IO.KeyCode.UP then view.move_lines(-1, key.shift)
+            when IO.KeyCode.DOWN then view.move_lines(1, key.shift)
+            when IO.KeyCode.PAGE_UP then view.move_lines(-page, key.shift)
+            when IO.KeyCode.PAGE_DOWN then view.move_lines(page, key.shift)
+            when IO.KeyCode.LEFT then
+                if view.is_selected /\ !key.shift /\ !key.control then
+                    view.move(view.from, false)
+                else
+                    view.move(view.before(key.control), key.shift)
+                fi
+            when IO.KeyCode.RIGHT then
+                if view.is_selected /\ !key.shift /\ !key.control then
+                    view.move(view.to, false)
+                else
+                    view.move(view.after(key.control), key.shift)
+                fi
+            when IO.KeyCode.HOME then
+                view.move(Position(if key.control then 0 else view.cursor.line fi, 0), key.shift)
+            when IO.KeyCode.END then
+                if key.control then
+                    view.move(view.text.end, key.shift)
+                else
+                    view.move(Position(view.cursor.line, view.text[view.cursor.line].length), key.shift)
+                fi
+            when IO.KeyCode.BACKSPACE then view.erase(view.before(false))
+            when IO.KeyCode.DELETE then view.erase(view.after(key.control))
+            when IO.KeyCode.F3 then _find_next(key.shift)
+            when IO.KeyCode.CHARACTER then
+                if key.control /\ !key.alt then
+                    _control(key.character)
+                fi
+            else
+            esac
+        si
+
+        _control(character: char) is
+            case character
+            when 'a' then view.select(Position(0, 0), view.text.end)
+            when 'c' then _copy()
+            when 'f' then
+                _start = view.from
+                _ask(Question.FIND, if view.is_selected /\ view.from.line == view.to.line then view.selected else "" fi)
+            when 'g' then _ask(Question.LINE, "")
+            when 'q' then
+                if view.text.is_changed then
+                    _ask(Question.SAVE_BEFORE_QUIT, "")
+                else
+                    _is_done = true
+                fi
+            when 's' then _save()
+            when 'v' then
+                if _copied.length > 0 then
+                    view.insert(_copied, ChangeKind.OTHER)
+                fi
+            when 'x' then
+                if view.is_selected then
+                    _copy()
+                    view.insert("", ChangeKind.OTHER)
+                fi
+            when 'y' then _changed(view.text.redo(), "there isn't a change to redo")
+            when 'z' then _changed(view.text.undo(), "there isn't a change to undo")
+            else
+            esac
+        si
+
+        _copy() is
+            if view.is_selected then
+                _copied = view.selected
+            fi
+        si
+
+        _changed(ends: (from: Position, to: Position)?, otherwise: string) is
+            if let e = ends then
+                view.move(e.to, false)
+            else
+                _message = otherwise
+            fi
+        si
+
+        _save() is
+            if _document.is_changed_outside() then
+                _ask(Question.SAVE_OVER, "")
+            else
+                _write()
+            fi
+        si
+
+        _write() is
+            _document.save()
+            _message = "saved"
+            _is_done = _is_quitting
+        si
+
+        _find_next(is_backwards: bool) is
+            if _wanted.length == 0 then
+                _start = view.from
+                _ask(Question.FIND, "")
+                return
+            fi
+
+            // Both start at the selection, which is the last one found: one leaves it out, and the other is before it.
+            let from = if is_backwards \/ !view.is_selected then view.from else Position(view.from.line, view.from.column + 1) fi
+
+            if !view.find(_wanted, from, is_backwards) then
+                _message = "\"{_wanted}\" wasn't found"
+            fi
+        si
+
+        _ask(question: Question, typed: string) is
+            _question = question
+            _typed = typed
+        si
+
+        _answer(key: IO.Key) is
+            let question = _question!
+
+            if key.code == IO.KeyCode.ESCAPE then
+                _question = null
+                _is_quitting = false
+                return
+            fi
+
+            case question
+            when Question.FIND then _answer_find(key)
+            when Question.LINE then _answer_line(key)
+            when Question.SAVE_BEFORE_QUIT then
+                case key.character
+                when 'y', 'Y' then
+                    _question = null
+                    _is_quitting = true
+                    _save()
+                when 'n', 'N' then _is_done = true
+                else
+                esac
+            when Question.SAVE_OVER then
+                case key.character
+                when 'y', 'Y' then
+                    _question = null
+                    _write()
+                when 'n', 'N' then
+                    _question = null
+                    _is_quitting = false
+                else
+                esac
+            esac
+        si
+
+        // Changes what was typed for the question. Gives whether it did.
+        _edit_answer(key: IO.Key) -> bool is
+            if key.code == IO.KeyCode.BACKSPACE then
+                _typed = _typed.substring(0, Line.previous(_typed, _typed.length))
+                return true
+            fi
+
+            if let text = _text_of(key) /\ !(text =~ "\n") then
+                _typed = "{_typed}{text}"
+                return true
+            fi
+
+            return false
+        si
+
+        _answer_find(key: IO.Key) is
+            if key.code == IO.KeyCode.ENTER \/ key.code == IO.KeyCode.F3 then
+                _wanted = _typed
+                _find_next(key.shift)
+            elif _edit_answer(key) then
+                // From where it started each time, so that a longer text can be found before the last one.
+                _wanted = _typed
+
+                if _typed.length == 0 then
+                    view.move(_start, false)
+                elif !view.find(_typed, _start, false) then
+                    view.move(_start, false)
+                    _message = "not found"
+                fi
+            elif !_half? then
+                // Any other key closes the question and does what it does.
+                _question = null
+                _command(key)
+            fi
+        si
+
+        _answer_line(key: IO.Key) is
+            if key.code == IO.KeyCode.ENTER then
+                _question = null
+
+                let line: int mut = 0
+
+                if int.try_parse(_typed, line ref) /\ line > 0 then
+                    view.move(Position(line - 1, 0), false)
+                elif _typed.length > 0 then
+                    _message = "\"{_typed}\" isn't a line number"
+                fi
+            else
+                _edit_answer(key)
+            fi
+        si
+
+        // The rows for the text. The last row of the screen is the status line.
+        _rows: int => _screen.rows - 1
+
+        _draw() is
+            view.scroll(_screen.columns, _rows)
+
+            let result = LIST(Drawing.rows(view, _screen.columns, _rows))
+
+            // The last column of the last row is left alone, because some terminals scroll after it.
+            let columns = _screen.columns - 1
+
+            if let question = _question then
+                let label = _label(question)
+                let end = Drawing.end_of(_typed, max(0, columns - label.length - _message.length - 4))
+                let left = "{label}{end}"
+
+                result.add(Drawing.status(left, _message, columns))
+                _screen.show(result, _rows, min(Line.column_of(left, left.length), columns - 1))
+            else
+                let cursor = view.cursor
+                let column = Line.column_of(view.text[cursor.line], cursor.column)
+                let name = "{_document.name}{if view.text.is_changed then " *" else "" fi}"
+                let left = if _message.length > 0 then "{name}  {_message}" else name fi
+
+                result.add(Drawing.status(left, "{cursor.line + 1}:{column + 1}", columns))
+                _screen.show(result, cursor.line - view.top, column - view.left)
+            fi
+        si
+
+        _label(question: Question) -> string =>
+            case question
+            when Question.FIND then "Find: "
+            when Question.LINE then "Go to line: "
+            when Question.SAVE_BEFORE_QUIT then "Save the changes to {_document.name}? y, n or Escape "
+            when Question.SAVE_OVER then "Something else has changed {_document.name}. Save over it? y or n "
+            esac
+    si
+si

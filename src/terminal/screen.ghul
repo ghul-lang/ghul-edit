@@ -1,0 +1,73 @@
+namespace Editing is
+    use default
+
+    /// The rows of the terminal. It writes only those that aren't as they were.
+    ///
+    /// - write: writes text to the terminal
+    class SCREEN(write: (string) -> void) is
+        _write
+        _shown: LIST[string?]
+
+        // Where the cursor was put last, or null after a change of size.
+        _cursor: Position?
+
+        columns: int
+        rows: int
+
+        init(..) is
+            _shown = LIST[string?]()
+        si
+
+        /// Goes to the terminal's other screen, so that what was there comes back after it.
+        open() is _write("\u001B[?1049h"); si
+
+        /// Goes back to the screen that was there before.
+        close() is _write("\u001B[m\u001B[?25h\u001B[?1049l"); si
+
+        /// Sets the size. If it isn't what it was, everything is written again.
+        ///
+        /// Gives whether it was different.
+        resize(columns: int, rows: int) -> bool is
+            if columns == self.columns /\ rows == self.rows then
+                return false
+            fi
+
+            self.columns = columns
+            self.rows = rows
+            _shown = repeat[string?](null, rows) |> LIST()
+            _cursor = null
+
+            return true
+        si
+
+        /// Shows rows, and puts the cursor in its place. Writes nothing if all that is as it was.
+        ///
+        /// - content: each row, no wider than the screen. It ends without a color or other style
+        /// - row: the cursor's row, from 0
+        /// - column: its column, from 0
+        show(content: string[], row: int, column: int) is
+            let result = Text.StringBuilder()
+            let is_same mut = if let cursor = _cursor then cursor =~ Position(row, column) else false fi
+
+            result.append("\u001B[?25l")
+
+            for i in 0..min(rows, content.count) do
+                if !(_shown[i] =~ content[i]) then
+                    // Cleared first: after a full row, the cursor can still be on its last character.
+                    result.append("\u001B[{i + 1};1H\u001B[K")
+                    result.append(content[i])
+                    _shown[i] = content[i]
+                    is_same = false
+                fi
+            od
+
+            if is_same then
+                return
+            fi
+
+            _cursor = Position(row, column)
+            result.append("\u001B[{row + 1};{column + 1}H\u001B[?25h")
+            _write(result.to_string())
+        si
+    si
+si

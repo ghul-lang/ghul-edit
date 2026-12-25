@@ -1,0 +1,32 @@
+namespace Editing is
+    /// What the editor needs of the system beside the runtime's files. A program implements it for the system that it is for.
+    trait System open is
+        /// The size of the terminal, or null if it isn't known.
+        size() -> (columns: int, rows: int)?
+
+        /// Creates an empty file that only its owner can read, before the text goes into it. It can do nothing if the system
+        /// doesn't have such permissions.
+        ///
+        /// - path: the file, which doesn't exist
+        create_private(path: string)
+    si
+
+    /// Where keys come from.
+    trait Keys open is
+        /// Waits for a key, or gives null if there wasn't one in that time or the input has ended.
+        ///
+        /// - wait_ms: how long to wait, in milliseconds
+        read(wait_ms: int) -> IO.Key?
+
+        /// Whether a key can be read without waiting, or the input has ended.
+        is_waiting: bool
+    si
+
+    /// The keys that the runtime reads from standard input.
+    class KEYBOARD: Keys is
+        init() is si
+
+        read(wait_ms: int) -> IO.Key? => IO.Keyboard.read(wait_ms)
+        is_waiting: bool => IO.Keyboard.available
+    si
+si

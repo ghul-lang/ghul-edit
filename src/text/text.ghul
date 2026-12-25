@@ -1,0 +1,226 @@
+namespace Editing is
+    use default
+
+    /// A place in a text: before the character at `column` of a line. Both count from 0, and a column counts UTF-16 code
+    /// units, as a string's index does.
+    struct Position(line: int public, column: int public): Ghul.Comparable[Position] is
+        <>(other: Position) -> int => if line != other.line then line - other.line else column - other.column fi
+    si
+
+    // One change: what was at `from`, and what is there in its place.
+    class _CHANGE(from: Position public, removed: string public, inserted: string public, kind: ChangeKind public);
+
+    /// The lines of a text, and the changes made to it. A text that ends with a line end has an empty last line.
+    class TEXT is
+        _lines: LIST[string]
+
+        // The changes that are done, and after them those that were undone.
+        _changes: LIST[_CHANGE]
+        _done: int
+
+        // How many changes there were when it was saved, or -1 if undo can't get back to that.
+        _saved: int
+
+        // Whether the next change can become part of the last one.
+        _is_open: bool
+
+        /// - content: the whole text, with `\n` at the end of each line
+        init(content: string) is
+            _lines = content.split('\n') |> LIST()
+            _changes = LIST[_CHANGE]()
+        si
+
+        /// The number of lines, at least 1.
+        count: int => _lines.count
+
+        /// The line at `index`, without its line end.
+        [index: int]: string => _lines[index]
+
+        /// The place after the last character.
+        end: Position => Position(count - 1, _lines[count - 1].length)
+
+        /// Whether it is different from what was last saved.
+        is_changed: bool => _done != _saved
+
+        /// Records that the text as it is now has been saved.
+        mark_saved() is
+            _saved = _done
+            _is_open = false
+        si
+
+        /// The text between two places, with `\n` between lines.
+        read(from: Position, to: Position) -> string is
+            if from.line == to.line then
+                return _lines[from.line].substring(from.column, to.column - from.column)
+            fi
+
+            let result = Text.StringBuilder()
+
+            result.append(_lines[from.line].substring(from.column))
+
+            for i in from.line + 1..to.line do
+                result.append('\n')
+                result.append(_lines[i])
+            od
+
+            result.append('\n')
+            result.append(_lines[to.line].substring(0, to.column))
+
+            return result.to_string()
+        si
+
+        /// The whole text.
+        read() -> string => read(Position(0, 0), end)
+
+        /// Puts text in place of what is between two places. Every change is made with this, so that it can be undone.
+        ///
+        /// - from: the start of what is replaced
+        /// - to: its end, not before `from`
+        /// - inserted: the new text
+        /// - kind: what made the change. Typing goes on from earlier typing as one change to undo, and so does erasing
+        ///
+        /// Gives the place after the new text.
+        replace(from: Position, to: Position, inserted: string, kind: ChangeKind) -> Position is
+            let removed = read(from, to)
+
+            if removed.length == 0 /\ inserted.length == 0 then
+                return to
+            fi
+
+            let result = _put(from, to, inserted)
+
+            _changes.remove_range(_done, _changes.count - _done)
+
+            if _saved > _done then
+                _saved = -1
+            fi
+
+            if !_joined(from, to, removed, inserted, kind) then
+                _changes.add(_CHANGE(from, removed, inserted, kind))
+                _done = _done + 1
+            fi
+
+            _is_open = true
+
+            return result
+        si
+
+        /// Makes the next change one to undo by itself.
+        end_change() is _is_open = false; si
+
+        // Makes the change part of the last one, if it goes on from it.
+        _joined(from: Position, to: Position, removed: string, inserted: string, kind: ChangeKind) -> bool is
+            if !_is_open \/ _done == 0 then
+                return false
+            fi
+
+            let last = _changes[_done - 1]
+
+            if last.kind != kind \/ inserted.contains('\n') \/ removed.contains('\n') then
+                return false
+            fi
+
+            let joined = case kind
+            when ChangeKind.TYPING then
+                if removed.length == 0 /\ _after(last.from, last.inserted) =~ from then
+                    _CHANGE(last.from, last.removed, "{last.inserted}{inserted}", kind)
+                else
+                    null
+                fi
+            when ChangeKind.ERASING then
+                if to =~ last.from then
+                    _CHANGE(from, "{removed}{last.removed}", "", kind)
+                elif from =~ last.from then
+                    _CHANGE(from, "{last.removed}{removed}", "", kind)
+                else
+                    null
+                fi
+            else
+                null
+            esac
+
+            if !joined? then
+                return false
+            fi
+
+            _changes[_done - 1] = joined
+
+            return true
+        si
+
+        /// Undoes the last change. Gives the two ends of what it put back, or null if there isn't a change to undo.
+        undo() -> (from: Position, to: Position)? is
+            if _done == 0 then
+                return null
+            fi
+
+            _done = _done - 1
+            _is_open = false
+
+            let change = _changes[_done]
+
+            return (from = change.from, to = _put(change.from, _after(change.from, change.inserted), change.removed))
+        si
+
+        /// Makes the last undone change again. Gives the two ends of what it put in, or null if there isn't one.
+        redo() -> (from: Position, to: Position)? is
+            if _done == _changes.count then
+                return null
+            fi
+
+            let change = _changes[_done]
+
+            _done = _done + 1
+            _is_open = false
+
+            return (from = change.from, to = _put(change.from, _after(change.from, change.removed), change.inserted))
+        si
+
+        // The place after `text` if it starts at `from`.
+        _after(from: Position, text: string) -> Position is
+            let last = text.last_index_of('\n')
+
+            if last < 0 then
+                return Position(from.line, from.column + text.length)
+            fi
+
+            let ends = 0..text.length |> count(i => text[i] == '\n')
+
+            return Position(from.line + ends, text.length - last - 1)
+        si
+
+        _put(from: Position, to: Position, text: string) -> Position is
+            let before = _lines[from.line].substring(0, from.column)
+            let after = _lines[to.line].substring(to.column)
+
+            if !text.contains('\n') then
+                _lines[from.line] = "{before}{text}{after}"
+                _lines.remove_range(from.line + 1, to.line - from.line)
+
+                return Position(from.line, from.column + text.length)
+            fi
+
+            let added = text.split('\n') |> LIST()
+            let last = added.count - 1
+            let column = added[last].length
+
+            added[0] = "{before}{added[0]}"
+            added[last] = "{added[last]}{after}"
+
+            _lines.remove_range(from.line, to.line - from.line + 1)
+            _lines.insert_range(from.line, added)
+
+            return Position(from.line + last, column)
+        si
+    si
+
+    /// What made a change to a text.
+    enum ChangeKind is
+        /// Characters typed one after another.
+        TYPING,
+        /// Backspace or Delete.
+        ERASING,
+        /// Anything else, which is always a change by itself.
+        OTHER
+    si
+si

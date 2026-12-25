@@ -1,0 +1,85 @@
+use default
+use Editing.DOCUMENT
+use Editing.Position
+use Editing.ChangeKind
+
+file_with(bytes: ARRAY[ubyte]) -> string is
+    let path = IO.Path.get_temp_file_name()
+
+    IO.File.write_all_bytes(path, bytes)
+
+    return path
+si
+
+open_text(content: string) -> DOCUMENT => DOCUMENT(file_with(Text.Encoding.utf8.get_bytes(content)), PLACE())
+
+failure(work: () -> void) -> string? is
+    try
+        work()
+        return null
+    catch e: Editing.DocumentException
+        return e.message
+    yrt
+si
+
+@test()
+saving_without_a_change_gives_the_same_bytes() is
+    for content in ["", "a", "a\n", "a\r\nb\r\n", "a\r\nb\nc\r\n", "\uFEFFa\n", "\n\n", "\r", "a\r\nb"] do
+        let d = open_text(content)
+
+        d.save()
+        assert IO.File.read_all_bytes(d.path) |> list() =~ Text.Encoding.utf8.get_bytes(content) |> list()
+        IO.File.delete(d.path)
+    od
+si
+
+@test()
+new_lines_end_as_the_others_do() is
+    let d = open_text("a\r\nb\r\n")
+
+    d.text.replace(Position(0, 1), Position(0, 1), "\nx", ChangeKind.OTHER)
+    d.save()
+    assert IO.File.read_all_text(d.path) =~ "a\r\nx\r\nb\r\n"
+    IO.File.delete(d.path)
+si
+
+@test()
+a_file_that_isnt_utf8_isnt_opened() is
+    let path = file_with([0x61ub, 0xFFub, 0x62ub] |> ARRAY())
+
+    assert (failure(() is DOCUMENT(path, PLACE()) si) ?? "").contains("isn't UTF-8")
+    IO.File.delete(path)
+    assert (failure(() is DOCUMENT(IO.Path.get_temp_path(), PLACE()) si) ?? "").contains("is a directory")
+si
+
+@test()
+a_change_by_another_program_is_seen() is
+    let d = open_text("a")
+
+    assert !d.is_changed_outside()
+    IO.File.write_all_text(d.path, "b")
+    assert d.is_changed_outside()
+    IO.File.delete(d.path)
+    assert d.is_changed_outside()
+si
+
+@test()
+a_save_that_fails_says_so_and_the_text_stays_changed() is
+    let d = DOCUMENT("/nowhere/at/all", PLACE())
+
+    d.text.replace(Position(0, 0), Position(0, 0), "a", ChangeKind.TYPING)
+    assert (failure(() is d.save() si) ?? "").contains("wasn't saved")
+    assert d.text.is_changed
+si
+
+@test()
+no_copy_is_left_after_saving() is
+    let d = open_text("a")
+
+    d.save()
+
+    let directory = IO.Path.get_directory_name(d.path) ?? "."
+
+    assert !(IO.Directory.get_files(directory) |> any(f => f.contains(".{d.name}.edit-")))
+    IO.File.delete(d.path)
+si

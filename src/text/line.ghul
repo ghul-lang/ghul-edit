@@ -1,0 +1,142 @@
+/// Moves along a line, and matches its characters with columns on the screen.
+namespace Editing.Line is
+    use default
+
+    /// A tab goes to the next multiple of this many columns.
+    TAB: int => 4
+
+    // The character at `index` as its Unicode number.
+    _character(line: string, index: int) -> int =>
+        if _is_pair(line, index) then char.convert_to_utf32(line, index) else int(line[index]) fi
+
+    _is_pair(line: string, index: int) -> bool =>
+        index + 1 < line.length /\ line[index].is_high_surrogate /\ line[index + 1].is_low_surrogate
+
+    /// Whether a character is shown as a dot, because a terminal would act on it or reorder what is around it.
+    ///
+    /// - character: its Unicode number
+    is_hidden(character: int) -> bool =>
+        character < 0x20 \/ (character >= 0x7F /\ character < 0xA0) \/ (character >= 0x200E /\ character <= 0x200F) \/
+        (character >= 0x2028 /\ character <= 0x202E) \/ (character >= 0x2066 /\ character <= 0x2069) \/
+        (character >= 0xD800 /\ character <= 0xDFFF)
+
+    // Whether the character at `index` goes on the one before it.
+    _is_mark(line: string, index: int) -> bool is
+        let character = _character(line, index)
+
+        return !is_hidden(character) /\ Widths.of_character(character) == 0
+    si
+
+    /// The index after the character at `index` and the marks that go on it.
+    next(line: string, index: int) -> int is
+        if index >= line.length then
+            return line.length
+        fi
+
+        let i mut = index + if _is_pair(line, index) then 2 else 1 fi
+
+        while i < line.length /\ _is_mark(line, i) do
+            i = i + if _is_pair(line, i) then 2 else 1 fi
+        od
+
+        return i
+    si
+
+    /// The index of the character before `index`, whose marks go with it.
+    previous(line: string, index: int) -> int is
+        let i mut = index
+
+        while i > 0 do
+            i = i - if i > 1 /\ _is_pair(line, i - 2) then 2 else 1 fi
+
+            if !_is_mark(line, i) then
+                break
+            fi
+        od
+
+        return i
+    si
+
+    /// How many columns the character at `index` takes, if it starts at `column`.
+    width(line: string, index: int, column: int) -> int is
+        if line[index] == '\t' then
+            return TAB - column % TAB
+        fi
+
+        let character = _character(line, index)
+
+        // A mark at the start of a line doesn't have a character to go on.
+        return if is_hidden(character) then 1 else max(1, Widths.of_character(character)) fi
+    si
+
+    /// The column on the screen of the character at `index`.
+    column_of(line: string, index: int) -> int is
+        let column mut = 0
+        let i mut = 0
+
+        while i < index do
+            column = column + width(line, i, column)
+            i = next(line, i)
+        od
+
+        return column
+    si
+
+    /// The index of the character at a column of the screen, or the line's length if the column is after its end.
+    index_at(line: string, wanted: int) -> int is
+        let column mut = 0
+        let i mut = 0
+
+        while i < line.length do
+            column = column + width(line, i, column)
+
+            if column > wanted then
+                break
+            fi
+
+            i = next(line, i)
+        od
+
+        return i
+    si
+
+    _kind(c: char) -> int => if c.is_white_space then 0 elif c.is_letter_or_digit \/ c == '_' then 1 else 2 fi
+
+    /// The index of the start of the next word, or the line's length.
+    next_word(line: string, index: int) -> int is
+        let i mut = index
+
+        if i < line.length then
+            let kind = _kind(line[i])
+
+            while i < line.length /\ _kind(line[i]) == kind do
+                i = next(line, i)
+            od
+        fi
+
+        while i < line.length /\ line[i].is_white_space do
+            i = next(line, i)
+        od
+
+        return i
+    si
+
+    /// The index of the start of the word before `index`, or 0.
+    previous_word(line: string, index: int) -> int is
+        let i mut = index
+
+        while i > 0 /\ line[previous(line, i)].is_white_space do
+            i = previous(line, i)
+        od
+
+        if i > 0 then
+            let kind = _kind(line[previous(line, i)])
+
+            while i > 0 /\ _kind(line[previous(line, i)]) == kind do
+                i = previous(line, i)
+            od
+        fi
+
+        return i
+    si
+si
