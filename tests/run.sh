@@ -4,3 +4,5 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
 ghul test
+(cd ../command && ghul build)
+./terminal.sh

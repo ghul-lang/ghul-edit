@@ -1,0 +1,226 @@
+use default
+use IO.Key
+use IO.KeyCode
+
+// A terminal of a size, that keeps what is written to it as cells.
+class TERMINAL(columns: int public, rows: int public) is
+    _cells: LIST[LIST[string]]
+    _is_reverse: bool
+    row: int
+    column: int
+
+    /// Whether something was written after the last column of the last row, or a sequence came that this doesn't have.
+    is_wrong: bool
+
+    init(..) is _clear(); si
+
+    _clear() is
+        _cells = 0..rows |> map(_ => repeat(" ", columns) |> LIST()) |> LIST()
+    si
+
+    write(text: string) is
+        let i mut = 0
+
+        while i < text.length do
+            if text[i] == '\u001B' then
+                i = _sequence(text, i + 2)
+            else
+                let next = Editing.Line.next(text, i)
+                let width = Editing.Line.width(text, i, column)
+
+                if column + width > columns \/ int(text[i]) < 0x20 then
+                    is_wrong = true
+                else
+                    _cells[row][column] = if _is_reverse then "[{text.substring(i, next - i)}]" else text.substring(i, next - i) fi
+
+                    if width == 2 then
+                        _cells[row][column + 1] = ""
+                    fi
+
+                    column = column + width
+                fi
+
+                i = next
+            fi
+        od
+    si
+
+    _sequence(text: string, start: int) -> int is
+        let i mut = start
+
+        while !text[i].is_letter_or_digit \/ (text[i] >= '0' /\ text[i] <= '9') do
+            i = i + 1
+        od
+
+        let values = text.substring(start, i - start)
+
+        case text[i]
+        when 'H' then
+            let parts = values.split(';')
+
+            row = _number(parts[0]) - 1
+            column = _number(parts[1]) - 1
+        when 'K' then
+            for c in column..columns do _cells[row][c] = " " od
+        when 'm' then _is_reverse = values =~ "7"
+        when 'h', 'l' then
+            if !values.starts_with("?") then is_wrong = true fi
+        else is_wrong = true
+        esac
+
+        return i + 1
+    si
+
+    _number(text: string) -> int => text |> reduce(0, (n, c) => n * 10 + int(c) - int('0'))
+
+    /// A row, without the spaces at its end. What is selected is in brackets.
+    [index: int]: string => (_cells[index] |> string()).replace("][", "").trim_end()
+si
+
+// Keys that are pressed one after another. A null is a pause.
+class PRESSED(keys: LIST[Key?], before_end: () -> void): Editing.Keys is
+    _keys
+    _before_end
+    _next: int
+    _is_ended: bool
+
+    init(..) is si
+
+    is_waiting: bool => _next >= _keys.count \/ _keys[_next]?
+
+    read(wait_ms: int) -> Key? is
+        if _next >= _keys.count then
+            if !_is_ended then
+                _is_ended = true
+                _before_end()
+            fi
+
+            return null
+        fi
+
+        // Without waiting, a pause is still there for the next read.
+        if !_keys[_next]? /\ wait_ms < 100 then
+            return null
+        fi
+
+        _next = _next + 1
+
+        return _keys[_next - 1]
+    si
+si
+
+// A place for a test's files, and a screen of a size that can change.
+class PLACE: Editing.System is
+    columns: int public
+    rows: int public
+
+    init() is
+        columns = 30
+        rows = 6
+    si
+
+    size() -> (columns: int, rows: int)? => (columns = columns, rows = rows)
+    create_private(path: string) is si
+si
+
+// What an editor did with a file and some keys.
+class SESSION(content: string?, keys: LIST[Key?]) is
+    path: string
+    terminal: TERMINAL
+    editor: Editing.EDITOR
+    place: PLACE
+
+    init(..) is
+        path = IO.Path.get_temp_file_name()
+
+        if content? then
+            IO.File.write_all_text(path, content)
+        else
+            IO.File.delete(path)
+        fi
+
+        place = PLACE()
+        terminal = TERMINAL(place.columns, place.rows)
+        editor = Editing.EDITOR(
+            Editing.DOCUMENT(path, place),
+            PRESSED(keys, () is si),
+            place,
+            text => terminal.write(text))
+        editor.run()
+
+        assert !terminal.is_wrong else "the terminal was given something wrong"
+    si
+
+    /// What the file has now, which is then deleted.
+    saved() -> string is
+        let result = IO.File.read_all_text(path)
+
+        IO.File.delete(path)
+
+        return result
+    si
+
+    /// The rows of the text.
+    shown: string[] => 0..terminal.rows - 1 |> map(i => terminal[i]) |> LIST()
+
+    /// The status row, without its brackets and the file's name.
+    status: string =>
+        terminal[terminal.rows - 1].replace("[", "").replace("]", "").replace(IO.Path.get_file_name(path) ?? "", "file").trim()
+si
+
+plain(code: KeyCode) -> Key => Key(code, '\u0000', false, false, false)
+shift(code: KeyCode) -> Key => Key(code, '\u0000', true, false, false)
+control(code: KeyCode) -> Key => Key(code, '\u0000', false, true, false)
+control(character: char) -> Key => Key(KeyCode.CHARACTER, character, false, true, false)
+
+key_for(c: char) -> Key =>
+    if c == '\n' then plain(KeyCode.ENTER)
+    elif c == '\t' then plain(KeyCode.TAB)
+    else Key(KeyCode.CHARACTER, c, false, false, false) fi
+
+// Text typed slowly, with a pause after each key.
+typed(text: string) -> LIST[Key?] is
+    let result = LIST[Key?]()
+
+    for c in text do
+        result.add(key_for(c))
+        result.add(null)
+    od
+
+    return result
+si
+
+// Text that comes all at once.
+pasted(text: string) -> LIST[Key?] is
+    let result = LIST[Key?]()
+
+    for c in text do
+        result.add(key_for(c))
+    od
+
+    result.add(null)
+
+    return result
+si
+
+// Keys pressed slowly.
+pressed(keys: Key[]) -> LIST[Key?] is
+    let result = LIST[Key?]()
+
+    for k in keys do
+        result.add(k)
+        result.add(null)
+    od
+
+    return result
+si
+
+all(parts: LIST[Key?][]) -> LIST[Key?] is
+    let result = LIST[Key?]()
+
+    for part in parts do
+        result.add_range(part)
+    od
+
+    return result
+si

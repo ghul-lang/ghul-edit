@@ -1,0 +1,59 @@
+use default
+
+@extern("libc", "ioctl")
+_ioctl(descriptor: int, request: word, place: ARRAY[ubyte]) -> int
+
+@extern("libc", "tcgetattr")
+_tcgetattr(descriptor: int, settings: ARRAY[ubyte]) -> int
+
+@extern("libc", "tcsetattr")
+_tcsetattr(descriptor: int, when_done: int, settings: ARRAY[ubyte]) -> int
+
+@extern("libc", "creat")
+_creat(path: string, mode: uint) -> int
+
+@extern("libc", "close")
+_close(descriptor: int) -> int
+
+// The numbers here are the same for Linux on x86-64 and on Arm.
+class LINUX: Editing.System is
+    TIOCGWINSZ: word static => 0x5413w
+
+    init() is si
+
+    size() -> (columns: int, rows: int)? is
+        // Four 16-bit numbers: the rows, the columns, and the size in pixels.
+        let place = repeat(0ub, 8) |> ARRAY()
+
+        if _ioctl(1, TIOCGWINSZ, place) != 0 then
+            return null
+        fi
+
+        let rows = int(place[0]) + int(place[1]) * 256
+        let columns = int(place[2]) + int(place[3]) * 256
+
+        return if rows > 0 /\ columns > 0 then (columns = columns, rows = rows) else null fi
+    si
+
+    create_private(path: string) is
+        let descriptor = _creat(path, 0x180`u)
+
+        // If it can't, writing the file fails too, and says why.
+        if descriptor >= 0 then
+            _close(descriptor)
+        fi
+    si
+
+    /// Has Ctrl-C and Ctrl-Z come as keys, not as signals. The runtime puts the terminal back when the program ends.
+    take_signal_keys() is
+        // C's struct termios is smaller than this. Its fourth 32-bit number has the flag for signals, which is 1.
+        let settings = repeat(0ub, 256) |> ARRAY()
+
+        if _tcgetattr(0, settings) == 0 then
+            let changed = settings |> VECTOR(256)
+
+            changed[12] = cast ubyte(int(changed[12]) & 0xFE)
+            _tcsetattr(0, 0, changed |> ARRAY())
+        fi
+    si
+si

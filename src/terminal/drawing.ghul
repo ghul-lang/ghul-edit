@@ -1,0 +1,115 @@
+/// Makes the rows of the screen.
+namespace Editing.Drawing is
+    use default
+
+    REVERSE: string => "\u001B[7m"
+    PLAIN: string => "\u001B[m"
+
+    // The character at `index` with its marks, as it is written.
+    _shown(line: string, index: int, next: int) -> string is
+        let character = if next > index + 1 /\ line[index].is_high_surrogate then char.convert_to_utf32(line, index) else int(line[index]) fi
+
+        if Line.is_hidden(character) then
+            return "·"
+        fi
+
+        let text = line.substring(index, next - index)
+
+        // A mark without a character before it needs something to go on.
+        return if Widths.of_character(character) == 0 then " {text}" else text fi
+    si
+
+    /// A row with part of a line.
+    ///
+    /// - line: the whole line
+    /// - left: the first column shown
+    /// - columns: how many are shown
+    /// - from: the index in the line where the selection starts
+    /// - to: the index where it ends, which is after the line's length if the line end is selected too
+    row(line: string, left: int, columns: int, from: int, to: int) -> string is
+        let result = Text.StringBuilder()
+        let right = left + columns
+        let column mut = 0
+        let index mut = 0
+        let is_reverse mut = false
+
+        while index < line.length /\ column < right do
+            let next = Line.next(line, index)
+            let end = column + Line.width(line, index, column)
+
+            if end > left then
+                let is_selected = index >= from /\ index < to
+
+                if is_selected != is_reverse then
+                    result.append(if is_selected then REVERSE else PLAIN fi)
+                    is_reverse = is_selected
+                fi
+
+                // A tab, or half of a wide character at the edge, is spaces.
+                if line[index] == '\t' \/ column < left \/ end > right then
+                    result.append("".pad_right(min(end, right) - max(column, left)))
+                else
+                    result.append(_shown(line, index, next))
+                fi
+            fi
+
+            column = end
+            index = next
+        od
+
+        if index >= line.length /\ from <= line.length /\ to > line.length /\ column >= left /\ column < right then
+            if !is_reverse then
+                result.append(REVERSE)
+                is_reverse = true
+            fi
+
+            result.append(' ')
+        fi
+
+        if is_reverse then
+            result.append(PLAIN)
+        fi
+
+        return result.to_string()
+    si
+
+    /// The rows for the part of a text that a view shows. Rows after the end of the text have `~`.
+    rows(view: VIEW, columns: int, count: int) -> string{} is
+        for line in view.top..view.top + count do
+            if line >= view.text.count then
+                yield "~"
+            elif !view.is_selected \/ line < view.from.line \/ line > view.to.line then
+                yield row(view.text[line], view.left, columns, 0, 0)
+            else
+                let length = view.text[line].length
+
+                yield row(
+                    view.text[line],
+                    view.left,
+                    columns,
+                    if line == view.from.line then view.from.column else 0 fi,
+                    if line == view.to.line then view.to.column else length + 1 fi)
+            fi
+        od
+    si
+
+    /// The end of a text that fits in a number of columns.
+    end_of(text: string, columns: int) -> string is
+        let start mut = 0
+
+        while Line.column_of(text.substring(start), text.length - start) > columns do
+            start = Line.next(text, start)
+        od
+
+        return text.substring(start)
+    si
+
+    /// The status row: one text at the left and one at the right, which is left out if there isn't room.
+    status(left: string, right: string, columns: int) -> string is
+        let start = left.substring(0, Line.index_at(left, columns))
+        let used = Line.column_of(start, start.length)
+        let end = if used + 2 + right.length <= columns then right else "" fi
+
+        return "{REVERSE}{row(start, 0, columns, 0, 0)}{"".pad_right(columns - used - end.length)}{end}{PLAIN}"
+    si
+si

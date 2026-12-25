@@ -1,0 +1,154 @@
+namespace Editing is
+    use default
+
+    /// A file can't be opened or saved. The message is for the user.
+    class DocumentException: Ghul.Exception is
+        init(message: string) is super.init(message); si
+    si
+
+    /// A file and its text.
+    class DOCUMENT is
+        // What the file had when it was read or written, or null if it wasn't there.
+        _bytes: ARRAY[ubyte]?
+
+        _system: System
+        _has_mark: bool
+
+        /// The file's path, as it was given.
+        path: string
+
+        /// Its text.
+        text: TEXT
+
+        /// Whether its lines end with a carriage return and a line feed. If only some do, their carriage returns are part of the
+        /// text.
+        is_crlf: bool
+
+        /// Whether the file didn't exist when it was opened.
+        is_new: bool
+
+        /// Reads a file. A file that doesn't exist gives an empty text, and saving creates it.
+        ///
+        /// - path: the file
+        /// - system: what the editor needs of the system
+        ///
+        /// Throws a `DocumentException` if the file can't be read or isn't UTF-8 text.
+        init(path: string, system: System) is
+            self.path = path
+            _system = system
+
+            if IO.Directory.exists(path) then
+                throw DocumentException("{path} is a directory")
+            fi
+
+            let bytes = _read()
+            let content mut = ""
+
+            if bytes? then
+                // Decoding leaves out a byte order mark at the start.
+                _has_mark = bytes.count >= 3 /\ bytes[0] == 0xEF`ub /\ bytes[1] == 0xBB`ub /\ bytes[2] == 0xBF`ub
+                content = Text.Encoding.utf8.get_string(bytes)
+
+                // It also puts another character in place of a mistake, so saving wouldn't give back the same bytes.
+                if !_equals(_encode(content), bytes) then
+                    throw DocumentException("{path} isn't UTF-8 text")
+                fi
+            fi
+
+            _bytes = bytes
+            is_new = !bytes?
+
+            let ends = content.split('\n').count - 1
+
+            is_crlf = ends > 0 /\ content.split("\r\n").count - 1 == ends
+            text = TEXT(if is_crlf then content.replace("\r\n", "\n") else content fi)
+        si
+
+        /// The file's name without its directory.
+        name: string => IO.Path.get_file_name(path) ?? path
+
+        /// Whether the file isn't as it was when it was last read or written here.
+        is_changed_outside() -> bool is
+            let now = _read()
+
+            if let was = _bytes then
+                return !now? \/ !_equals(was, now)
+            fi
+
+            return now?
+        si
+
+        _read() -> ARRAY[ubyte]? is
+            try
+                return if IO.File.exists(path) then IO.File.read_all_bytes(path) else null fi
+            catch e: IO.IOException
+                throw DocumentException("{path} can't be read: {e.message}")
+            catch e: Ghul.UnauthorizedAccessException
+                throw DocumentException("{path} can't be read: {e.message}")
+            yrt
+        si
+
+        /// Writes the text to the file. The whole text is in a second file beside it until that is done.
+        ///
+        /// Throws a `DocumentException` if it can't.
+        save() is
+            let content mut = text.read()
+
+            if is_crlf then
+                content = content.replace("\n", "\r\n")
+            fi
+
+            let bytes = _encode(content)
+
+            // Written into the same file, not moved over it, so that it keeps its permissions and the links to it.
+            let copy = _name_of_copy()
+
+            _write(copy, bytes, "{path} wasn't saved, because a copy can't be written beside it", true)
+            _write(path, bytes, "{path} may be damaged, but {copy} has the whole text", false)
+
+            _bytes = bytes
+            is_new = false
+            text.mark_saved()
+
+            try
+                IO.File.delete(copy)
+            catch e: IO.IOException
+                throw DocumentException("saved, but {copy} can't be deleted: {e.message}")
+            yrt
+        si
+
+        _encode(content: string) -> ARRAY[ubyte] =>
+            Text.Encoding.utf8.get_bytes(if _has_mark then "\uFEFF{content}" else content fi)
+
+        _name_of_copy() -> string is
+            let directory = IO.Path.get_directory_name(path) ?? ""
+
+            for i in from(1) do
+                let result = IO.Path.combine(directory, ".{name}.edit-{i}")
+
+                if !IO.File.exists(result) then
+                    return result
+                fi
+            od
+
+            throw DocumentException("a copy can't be written beside {path}")
+        si
+
+        _write(path: string, bytes: ARRAY[ubyte], failure: string, is_private: bool) is
+            try
+                if is_private then
+                    _system.create_private(path)
+                fi
+
+                IO.File.write_all_bytes(path, bytes)
+            catch e: IO.IOException
+                throw DocumentException("{failure}: {e.message}")
+            catch e: Ghul.UnauthorizedAccessException
+                throw DocumentException("{failure}: {e.message}")
+            yrt
+        si
+
+        _equals(a: ARRAY[ubyte], b: ARRAY[ubyte]) -> bool =>
+            a.count == b.count /\ 0..a.count |> all(i => a[i] == b[i])
+    si
+si

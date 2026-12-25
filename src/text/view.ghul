@@ -1,0 +1,207 @@
+namespace Editing is
+    use default
+
+    /// The cursor and the selection in a text, and the part of the text that is shown.
+    class VIEW(text: TEXT public) is
+        /// Where the cursor is.
+        cursor: Position
+
+        /// The other end of the selection. Nothing is selected if it is where the cursor is.
+        anchor: Position
+
+        /// The first line shown.
+        top: int
+
+        /// The first column shown.
+        left: int
+
+        // The column that moving up and down keeps to.
+        _wanted: int
+
+        init(..) is
+            cursor = Position(0, 0)
+            anchor = Position(0, 0)
+        si
+
+        /// The start of the selection.
+        from: Position => if anchor < cursor then anchor else cursor fi
+
+        /// The end of the selection.
+        to: Position => if anchor < cursor then cursor else anchor fi
+
+        /// Whether anything is selected.
+        is_selected: bool => !(cursor =~ anchor)
+
+        /// The text that is selected.
+        selected: string => text.read(from, to)
+
+        /// Moves the cursor.
+        ///
+        /// - to: where to, which can be outside the text: it goes to the nearest place
+        /// - selects: whether the selection goes on to there. If not, nothing is selected after it
+        move(to: Position, selects: bool) is
+            _go(to, selects)
+            _wanted = Line.column_of(text[cursor.line], cursor.column)
+        si
+
+        /// Selects what is between two places, with the cursor at the second.
+        select(from: Position, to: Position) is
+            move(from, false)
+            move(to, true)
+        si
+
+        _go(to: Position, selects: bool) is
+            let line = max(0, min(to.line, text.count - 1))
+
+            cursor = Position(line, max(0, min(to.column, text[line].length)))
+
+            if !selects then
+                anchor = cursor
+            fi
+
+            text.end_change()
+        si
+
+        /// Moves by a number of lines, and keeps to the same column of the screen if the line is long enough.
+        move_lines(count: int, selects: bool) is
+            let line = cursor.line + count
+
+            if line < 0 then
+                _go(Position(0, 0), selects)
+            elif line >= text.count then
+                _go(text.end, selects)
+            else
+                _go(Position(line, Line.index_at(text[line], _wanted)), selects)
+            fi
+        si
+
+        /// The place after the next character, or after the next word.
+        after(by_word: bool) -> Position is
+            let line = text[cursor.line]
+
+            if cursor.column < line.length then
+                return Position(
+                    cursor.line,
+                    if by_word then Line.next_word(line, cursor.column) else Line.next(line, cursor.column) fi)
+            fi
+
+            return if cursor.line + 1 < text.count then Position(cursor.line + 1, 0) else cursor fi
+        si
+
+        /// The place of the previous character, or of the start of the word.
+        before(by_word: bool) -> Position is
+            let line = text[cursor.line]
+
+            if cursor.column > 0 then
+                return Position(
+                    cursor.line,
+                    if by_word then Line.previous_word(line, cursor.column) else Line.previous(line, cursor.column) fi)
+            fi
+
+            return if cursor.line > 0 then Position(cursor.line - 1, text[cursor.line - 1].length) else cursor fi
+        si
+
+        /// Puts text in place of the selection, or at the cursor, and leaves the cursor after it.
+        insert(inserted: string, kind: ChangeKind) is
+            let end = text.replace(from, to, inserted, if is_selected then ChangeKind.OTHER else kind fi)
+
+            _moved(end)
+        si
+
+        /// Removes the selection, or what is between the cursor and `other` if nothing is selected.
+        erase(other: Position) is
+            if is_selected then
+                insert("", ChangeKind.OTHER)
+                return
+            fi
+
+            let start = if other < cursor then other else cursor fi
+            let end = if other < cursor then cursor else other fi
+
+            _moved(text.replace(start, end, "", ChangeKind.ERASING))
+        si
+
+        // Without ending the change, so that the next one can go on from it.
+        _moved(to: Position) is
+            cursor = to
+            anchor = to
+            _wanted = Line.column_of(text[cursor.line], cursor.column)
+        si
+
+        /// Changes what is shown so that the cursor is in it.
+        ///
+        /// - columns: the width of the part of the screen for the text
+        /// - rows: its height
+        scroll(columns: int, rows: int) is
+            if cursor.line < top then
+                top = cursor.line
+            elif cursor.line >= top + rows then
+                top = cursor.line - rows + 1
+            fi
+
+            let column = Line.column_of(text[cursor.line], cursor.column)
+
+            // Some of the line stays in view beside the cursor.
+            let beside = min(8, columns / 4)
+
+            if column < left + beside then
+                left = max(0, column - beside)
+            elif column >= left + columns - beside then
+                left = if left == 0 /\ column < columns then 0 else column - columns + beside + 1 fi
+            fi
+        si
+
+        /// Finds text, and selects it. Goes on from the other end of the text if it isn't found before that. The case of
+        /// letters matters only if there is a capital in what is wanted.
+        ///
+        /// - wanted: the text to find, in one line
+        /// - from: where to start
+        /// - is_backwards: whether to find the last before `from`, not the first at or after it
+        ///
+        /// Gives whether it was found.
+        find(wanted: string, from: Position, is_backwards: bool) -> bool is
+            if wanted.length == 0 then
+                return false
+            fi
+
+            let any_case = wanted =~ wanted.to_lower()
+
+            // The line that it starts in comes twice: the rest of it, and at the end all of it.
+            for i in 0..text.count + 1 do
+                let line = (from.line + if is_backwards then text.count * 2 - i else i fi) % text.count
+                let content = if any_case then text[line].to_lower() else text[line] fi
+
+                let index =
+                    if is_backwards then
+                        _last(content, wanted, if i == 0 then from.column else content.length + 1 fi)
+                    elif i == 0 then
+                        content.index_of(wanted, min(from.column, content.length))
+                    else
+                        content.index_of(wanted)
+                    fi
+
+                if index >= 0 then
+                    select(Position(line, index), Position(line, index + wanted.length))
+                    return true
+                fi
+            od
+
+            return false
+        si
+
+        // The last place of `wanted` that starts before `end`.
+        _last(line: string, wanted: string, end: int) -> int is
+            let result mut = -1
+
+            do
+                let index = if result + 1 <= line.length then line.index_of(wanted, result + 1) else -1 fi
+
+                if index < 0 \/ index >= end then
+                    return result
+                fi
+
+                result = index
+            od
+        si
+    si
+si

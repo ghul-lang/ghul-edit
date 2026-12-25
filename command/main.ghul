@@ -1,0 +1,32 @@
+use default
+
+USAGE: string => "usage: edit <file>"
+
+entry(args: string[]) -> int is
+    if args.count != 1 \/ args[0] =~ "" \/ args[0] =~ "--help" then
+        IO.Std.error.write_line(USAGE)
+        return if args.count == 1 /\ args[0] =~ "--help" then 0 else 2 fi
+    fi
+
+    if IO.Std.is_output_redirected \/ IO.Std.is_input_redirected then
+        IO.Std.error.write_line("edit: this needs a terminal")
+        return 2
+    fi
+
+    try
+        let system = LINUX()
+        let document = Editing.DOCUMENT(args[0], system)
+        let keys = Editing.KEYBOARD()
+
+        // The first use of the keyboard sets the terminal up, and then the rest can be added to that.
+        keys.is_waiting
+        system.take_signal_keys()
+
+        Editing.EDITOR(document, keys, system, text => (IO.Std.out.write(text); IO.Std.out.flush())).run()
+
+        return 0
+    catch e: Editing.DocumentException
+        IO.Std.error.write_line("edit: {e.message}")
+        return 1
+    yrt
+si

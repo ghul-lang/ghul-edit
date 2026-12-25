@@ -1,0 +1,122 @@
+use default
+use Editing.TEXT
+use Editing.Position
+use Editing.ChangeKind
+
+@test()
+a_text_is_its_lines() is
+    let text = TEXT("one\ntwo\n")
+
+    assert text.count == 3
+    assert text[1] =~ "two"
+    assert text[2] =~ ""
+    assert text.read() =~ "one\ntwo\n"
+    assert !text.is_changed
+si
+
+@test()
+replace_works_within_and_across_lines() is
+    let text = TEXT("one\ntwo\nthree")
+
+    assert text.replace(Position(0, 1), Position(0, 2), "NN", ChangeKind.OTHER) =~ Position(0, 3)
+    assert text.read() =~ "oNNe\ntwo\nthree"
+    assert text.replace(Position(0, 4), Position(2, 2), "A\nB\nC", ChangeKind.OTHER) =~ Position(2, 1)
+    assert text.read() =~ "oNNeA\nB\nCree"
+    assert text.replace(Position(0, 0), text.end, "", ChangeKind.OTHER) =~ Position(0, 0)
+    assert text.read() =~ ""
+    assert text.count == 1
+si
+
+@test()
+undo_and_redo_give_back_every_state() is
+    let random = Ghul.Random(42)
+    let text = TEXT("some\nlines of\n\ntext\n")
+    let states = LIST([text.read()])
+
+    let place = () -> Position is
+        let line = random.next(text.count)
+        return Position(line, random.next(text[line].length + 1))
+    si
+
+    for i in 0..300 do
+        let a = place()
+        let b = place()
+        let inserted = ["", "x", "\n", "two\nlines", "\n\n", "longer text"][random.next(6)]
+
+        text.replace(if a < b then a else b fi, if a < b then b else a fi, inserted, ChangeKind.OTHER)
+
+        if !(text.read() =~ states[states.count - 1]) \/ inserted.length > 0 \/ !(a =~ b) then
+            states.add(text.read())
+        fi
+    od
+
+    for i in 1..states.count do
+        assert text.undo()?
+        assert text.read() =~ states[states.count - 1 - i]
+    od
+
+    assert !text.undo()?
+    assert !text.is_changed
+
+    for i in 1..states.count do
+        assert text.redo()?
+        assert text.read() =~ states[i]
+    od
+
+    assert !text.redo()?
+si
+
+@test()
+typing_is_one_change_until_something_else_happens() is
+    let text = TEXT("")
+
+    text.replace(Position(0, 0), Position(0, 0), "a", ChangeKind.TYPING)
+    text.replace(Position(0, 1), Position(0, 1), "b", ChangeKind.TYPING)
+    text.end_change()
+    text.replace(Position(0, 2), Position(0, 2), "c", ChangeKind.TYPING)
+    text.replace(Position(0, 2), Position(0, 3), "", ChangeKind.ERASING)
+    text.replace(Position(0, 1), Position(0, 2), "", ChangeKind.ERASING)
+    assert text.read() =~ "a"
+
+    text.undo()
+    assert text.read() =~ "abc"
+    text.undo()
+    assert text.read() =~ "ab"
+    text.undo()
+    assert text.read() =~ ""
+si
+
+@test()
+undo_past_a_save_is_a_change() is
+    let text = TEXT("")
+
+    text.replace(Position(0, 0), Position(0, 0), "a", ChangeKind.TYPING)
+    text.mark_saved()
+    assert !text.is_changed
+    text.replace(Position(0, 1), Position(0, 1), "b", ChangeKind.TYPING)
+    assert text.is_changed
+    text.undo()
+    assert text.read() =~ "a"
+    assert !text.is_changed
+    text.undo()
+    assert text.is_changed
+
+    // What was saved can't come back after this.
+    text.replace(Position(0, 0), Position(0, 0), "c", ChangeKind.TYPING)
+    assert text.is_changed
+    text.undo()
+    assert text.is_changed
+si
+
+@test()
+a_character_and_its_marks_are_one_place() is
+    let line = "ae\u0301🙂b"
+
+    assert Editing.Line.next(line, 1) == 3
+    assert Editing.Line.next(line, 3) == 5
+    assert Editing.Line.previous(line, 5) == 3
+    assert Editing.Line.previous(line, 3) == 1
+    assert Editing.Line.column_of(line, 5) == 4
+    assert Editing.Line.index_at(line, 3) == 3
+    assert Editing.Line.column_of("a\tb", 2) == 4
+si

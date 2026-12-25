@@ -8,7 +8,7 @@
         "ghul-edit": { "path": ".." }
     },
     "test": {
-        "sources": ["*_tests.ghul"],
+        "sources": ["*_tests.ghul", "terminal.ghul"],
         "dependencies": {
             "ghul-testing": {
                 "git": "https://github.com/ghul-lang/ghul-testing",
