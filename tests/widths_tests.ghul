@@ -1,0 +1,23 @@
+use default
+
+width(text: string) -> int => Editing.Widths.of_character(char.convert_to_utf32(text, 0))
+
+@test()
+letters_take_a_column() is
+    assert width("a") == 1
+    assert width("ū") == 1
+    assert width("Ж") == 1
+si
+
+@test()
+wide_characters_take_two() is
+    assert width("界") == 2
+    assert width("한") == 2
+    assert width("🙂") == 2
+si
+
+@test()
+marks_go_on_the_character_before_them() is
+    assert width("\u0301") == 0
+    assert width("\u200D") == 0
+si

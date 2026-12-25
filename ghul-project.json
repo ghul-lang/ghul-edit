@@ -1,0 +1,9 @@
+{
+    "name": "ghul-edit",
+    "kind": "library",
+    "targets": ["native"],
+    "sources": ["src/**/*.ghul"],
+    "dependencies": {
+        "ghul-runtime": { "version": ">=64.0.0" }
+    }
+}
