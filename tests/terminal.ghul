@@ -9,6 +9,9 @@ class TERMINAL(columns: int public, rows: int public) is
     row: int
     column: int
 
+    /// How many times it was written to.
+    writes: int
+
     /// Whether something was written after the last column of the last row, or a sequence came that this doesn't have.
     is_wrong: bool
 
@@ -20,6 +23,8 @@ class TERMINAL(columns: int public, rows: int public) is
 
     write(text: string) is
         let i mut = 0
+
+        writes = writes + 1
 
         while i < text.length do
             if text[i] == '\u001B' then

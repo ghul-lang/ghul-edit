@@ -188,3 +188,13 @@ wide_characters_and_hidden_ones() is
     assert run("", [typed("🙂"), save]).saved() =~ "🙂"
     assert run("", [pasted("a🙂b"), save]).saved() =~ "a🙂b"
 si
+
+@test()
+nothing_is_written_while_nothing_changes() is
+    let s = run("a", [])
+    let t = run("a", [repeat[IO.Key?](null, 4) |> LIST()])
+
+    assert t.terminal.writes == s.terminal.writes
+    s.saved()
+    t.saved()
+si
