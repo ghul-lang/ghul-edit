@@ -60,6 +60,9 @@ namespace Editing is
         // How long the analyzer has been unavailable since it last said so, or null if it is available.
         _unavailable_time: Time.Stopwatch?
 
+        // The version of the text that it was unavailable for.
+        _refused: int
+
         /// Whether a reply is due, or it is still starting.
         is_waiting: bool => !has_failed /\ (_is_asked \/ !_analyzer.is_ready)
 
@@ -113,9 +116,14 @@ namespace Editing is
         ask(query: QUERY) is _next = query; si
 
         _ask() is
-            let is_again = _unavailable_time? /\ _unavailable_time.elapsed_milliseconds >= RETRY_WAIT
+            let is_due =
+                if let time = _unavailable_time then
+                    _refused != _text.version \/ time.elapsed_milliseconds >= RETRY_WAIT
+                else
+                    _sent != _text.version
+                fi
 
-            if _sent != _text.version \/ is_again then
+            if is_due then
                 let file = (path = path, source = _text.read(Position(0, 0), _text.end))
                 let is_first = _sent < 0
 
@@ -183,6 +191,7 @@ namespace Editing is
                 _is_asked = false
                 _asked = null
                 _unavailable_time = Time.Stopwatch.start_new()
+                _refused = _sent
                 unavailable = _message_of(reply) ?? "the file can't be checked now"
                 problems.clear()
 

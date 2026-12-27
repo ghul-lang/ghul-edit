@@ -164,6 +164,12 @@ a_file_is_checked_again_when_the_analyzer_is_available() is
 
     assert checker.requests.count > 1 /\ checker.requests[1].contains("/other.ghul")
     assert session.status.contains("this is bad")
+
+    // It waits before each time.
+    checker.unavailable_count = 1000
+    checker.requests.clear()
+    checked("bad", checker, [repeat[IO.Key?](null, 100) |> LIST()])
+    assert checker.requests.count < 10
 si
 
 @test()
