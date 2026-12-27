@@ -33,6 +33,8 @@ If the file doesn't exist, the editor creates it when you save.
 | Ctrl-Z, Ctrl-Y | undo and redo |
 | Ctrl-F | find text as you type it. Enter or F3 goes to the next match, and Shift-F3 to the previous one |
 | Ctrl-G | go to a line |
+| Ctrl-Space | complete the name at the cursor |
+| Ctrl-E or F1 | describe the name at the cursor |
 | Ctrl-P or F8 | go to the next problem. Shift-F8 goes to the previous one |
 | Ctrl-K | open a list of actions, each with a letter that chooses it |
 | Ctrl-S | save |
@@ -64,7 +66,7 @@ The editor shows the source in `.ghul` files in color. It uses colors for a dark
 `COLORFGBG` to say that it has a light one. To choose yourself, set `EDIT_THEME` to `dark`, `light` or `none`. If you set
 `NO_COLOR`, the editor doesn't use colors.
 
-## errors and warnings
+## help from the compiler
 
 While you edit a `.ghul` file, the editor runs the ghūl compiler to check it. It underlines errors and warnings. The
 bottom row shows how many there are, and it shows the message for the line that the cursor is in. To see all the messages, press
@@ -73,6 +75,12 @@ Ctrl-K and then L.
 If there is a `ghul-project.json` in the file's directory, or in one above it, the compiler checks the file with the rest
 of that project. If not, it checks the file by itself. In a large project, the first check can take many seconds. You can
 go on editing until it finishes.
+
+When you type a `.`, or press Ctrl-Space, the editor lists the names that you can write there. Go on typing to shorten the
+list. To choose a name, use the arrows, then press Enter or Tab. Escape closes the list.
+
+Ctrl-E shows the declaration and the documentation of the name at the cursor, and the whole message if the line has an
+error or a warning. While the cursor is in the arguments of a call, the bottom row shows the function's parameters.
 
 The editor uses the compiler that `ghul build` uses. If it can't find the `ghul` command, it shows a message, and
 you can edit the file without the checks.

@@ -13,8 +13,10 @@ namespace Editing is
     ///
     /// - title: what it is a list of
     /// - all: what it has
-    class CHOICES(title: string public, all: CHOICE[]) is
+    /// - is_by_start: whether only the start of a label is looked at, with its capitals
+    class CHOICES(title: string public, all: CHOICE[], is_by_start: bool) is
         _all
+        _is_by_start
 
         /// What was typed to look for.
         typed: string
@@ -50,17 +52,19 @@ namespace Editing is
         /// Selects the one that is some places further, or the last or first one.
         move(count: int) is selected = clamp(selected + count, 0, max(0, shown.count - 1)); si
 
+        _matches(label: string) -> bool =>
+            if _is_by_start then label.starts_with(typed) else label.to_lower().contains(typed.to_lower()) fi
+
         _find() is
-            shown = _all |> filter(c => c.label.to_lower().contains(typed.to_lower())) |> LIST()
+            shown = _all |> filter(c => _matches(c.label)) |> LIST()
             selected = 0
             _top = 0
         si
 
-        /// The rows of the list, with the selected one in reverse.
+        /// The rows of the list, and whether each is the selected one.
         ///
-        /// - columns: the width of the screen
         /// - count: how many rows there can be
-        rows(columns: int, count: int) -> string{} is
+        rows(count: int) -> (text: string, is_selected: bool){} is
             _top = clamp(_top, selected - count + 1, selected)
 
             let width = (shown |> map(c => Line.column_of(c.label, c.label.length)) |> max()) ?? 0
@@ -69,9 +73,9 @@ namespace Editing is
                 let item = shown[i]
                 let letter = if let l = item.letter then "{l.to_upper()}  " else "" fi
                 let space = "".pad_right(width - Line.column_of(item.label, item.label.length))
-                let line = " {letter}{item.label}{space}  {item.detail}".pad_right(columns)
+                let line = " {letter}{item.label}{space}  {item.detail}"
 
-                yield Drawing.row(line, 0, columns, 0, if i == selected then line.length else 0 fi, [])
+                yield (text = line, is_selected = i == selected)
             od
         si
     si

@@ -21,20 +21,29 @@ namespace Editing is
         others: (path: string, source: string)[]
     si
 
+    /// A question about a place in the text.
+    ///
+    /// - request: what to send
+    /// - answer: gets the reply
+    class QUERY(request: string public, answer: (string) -> void public);
+
     /// What the analyzer knows about the file that is open. It has one request at a time, and then gets the newest text.
     ///
     /// - analyzer: where requests go
     /// - path: the whole path of the file
     /// - text: what is in it
-    class ANALYSIS(analyzer: Analyzer, path: string, text: TEXT) is
+    class ANALYSIS(analyzer: Analyzer, path: string public, text: TEXT) is
         _analyzer
-        _path
         _text
 
         // The version of the text that was sent last.
         _sent: int
 
         _is_incomplete: bool
+
+        // The question to ask when the analyzer has the newest text, and the one that a reply is due for.
+        _next: QUERY?
+        _asked: QUERY?
 
         _is_asked: bool
 
@@ -81,13 +90,30 @@ namespace Editing is
             return is_new
         si
 
+        /// Whether a question waits for its reply.
+        has_query: bool => _next? \/ _asked?
+
+        /// Asks something once the analyzer has the newest text. It takes the place of a question that hasn't been sent.
+        ask(query: QUERY) is _next = query; si
+
+        /// Forgets the question, and its reply when that comes.
+        drop_query() is
+            _next = null
+            _asked = null
+        si
+
         _ask() is
             if _sent != _text.version then
-                let file = (path = _path, source = _text.read(Position(0, 0), _text.end))
+                let file = (path = path, source = _text.read(Position(0, 0), _text.end))
                 let is_first = _sent < 0
 
                 _analyzer.send(ANALYSIS_MESSAGES.edit(if is_first then _analyzer.others ++ [file] else [file] fi))
                 _sent = _text.version
+                _is_asked = true
+            elif let query = _next then
+                _analyzer.send(query.request)
+                _asked = query
+                _next = null
                 _is_asked = true
             elif _is_incomplete then
                 _analyzer.send(ANALYSIS_MESSAGES.compile())
@@ -100,26 +126,37 @@ namespace Editing is
         _read(reply: string) -> bool is
             let kind = ANALYSIS_MESSAGES.kind_of(reply) ?? ""
 
-            if kind =~ "error" then
-                _is_asked = false
-            fi
+            case kind
+            when "completion", "hover", "signature" then
+                let query = _asked
 
-            if kind !~ "diagnostics" then
+                _is_asked = false
+                _asked = null
+                query?.answer(reply)
+
+                return query?
+            when "error" then
+                _is_asked = false
+                _asked = null
+
                 return false
-            fi
+            when "diagnostics" then
+            else
+                return false
+            esac
 
             let check = ANALYSIS_MESSAGES.check(reply)
 
             _is_asked = false
             _is_incomplete = !check.is_complete
 
-            if !(check.paths |> any(p => p =~ _path)) then
+            if !(check.paths |> any(p => p =~ path)) then
                 return false
             fi
 
             is_ready = true
             problems = check.problems
-                |> filter(p => p.path =~ _path /\ p.severity <= 2)
+                |> filter(p => p.path =~ path /\ p.severity <= 2)
                 |> sort((a, b) => if a.start_line != b.start_line then a.start_line - b.start_line else a.start_column - b.start_column fi)
                 |> LIST()
 
