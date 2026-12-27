@@ -171,6 +171,11 @@ a_dot_shows_the_names_and_typing_leaves_some() is
 si
 
 @test()
+a_dot_that_arrives_with_other_keys_shows_the_names() is
+    assert completed("", [pressed([key_for('a'), key_for('b'), key_for('c'), key_for('.')]), pause(), pressed([plain(IO.KeyCode.TAB)])]) =~ "abc.add"
+si
+
+@test()
 enter_and_tab_put_a_name_in_and_other_keys_dont() is
     assert completed("", [typed("x."), pause(), typed("c"), pressed([plain(IO.KeyCode.DOWN), plain(IO.KeyCode.ENTER)])]) =~ "x.count"
     assert completed("", [typed("x."), pause(), pressed([plain(IO.KeyCode.TAB)])]) =~ "x.add"
@@ -195,8 +200,8 @@ si
 a_description_is_shown_until_the_next_key() is
     let session = checked("x\ny", CHECKER(), [pressed([control('e')]), pause()])
 
-    assert session.terminal[1].=~ "[ x: int        ]"
-    assert session.terminal[2].=~ "[ What it does. ]"
+    assert session.terminal[1] =~ "[ x: int        ]"
+    assert session.terminal[2] =~ "[ What it does. ]"
     assert checked("x\ny", CHECKER(), [pressed([control('e')]), pause(), pressed([plain(IO.KeyCode.RIGHT)])]).terminal[1] =~ "y"
 si
 

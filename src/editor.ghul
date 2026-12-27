@@ -274,6 +274,10 @@ namespace Editing is
             fi
 
             view.insert(all, if all.length > 2 \/ all.contains('\n') then ChangeKind.OTHER else ChangeKind.TYPING fi)
+
+            if all.ends_with(".") /\ !all.contains('\n') /\ _can_have_member() then
+                _complete()
+            fi
         si
 
         _type_one(text: string) is
