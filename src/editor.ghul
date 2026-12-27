@@ -459,8 +459,12 @@ namespace Editing is
 
             let seen = SET[string]()
             let choices = names
-                |> filter(n => seen.add(n.name))
-                |> sort((a, b) => string.compare_ordinal(a.name, b.name))
+                |> filter(n => n.name.length > 0 /\ (n.name[0] == '_' \/ n.name[0].is_letter) /\ seen.add(n.name))
+                |> sort((a, b) =>
+                    // The names that start with `_`, which are usually private, come last.
+                    if a.name.starts_with("_") == b.name.starts_with("_") then string.compare_ordinal(a.name, b.name)
+                    elif a.name.starts_with("_") then 1
+                    else -1 fi)
                 |> map(n => CHOICE(null, n.name, n.description, () => _insert_name(n.name)))
                 |> LIST()
 
