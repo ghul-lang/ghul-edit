@@ -172,7 +172,7 @@ si
 
 @test()
 a_dot_that_arrives_with_other_keys_shows_the_names() is
-    assert completed("", [pressed([key_for('a'), key_for('b'), key_for('c'), key_for('.')]), pause(), pressed([plain(IO.KeyCode.TAB)])]) =~ "abc.add"
+    assert completed("", [pasted("abc."), pause(), pressed([plain(IO.KeyCode.TAB)])]) =~ "abc.add"
 si
 
 @test()
