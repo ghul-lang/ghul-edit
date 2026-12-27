@@ -96,12 +96,6 @@ namespace Editing is
         /// Asks something once the analyzer has the newest text. It takes the place of a question that hasn't been sent.
         ask(query: QUERY) is _next = query; si
 
-        /// Forgets the question, and its reply when that comes.
-        drop_query() is
-            _next = null
-            _asked = null
-        si
-
         _ask() is
             if _sent != _text.version then
                 let file = (path = path, source = _text.read(Position(0, 0), _text.end))
