@@ -10,7 +10,12 @@ class CHECKER: Editing.Analyzer is
     is_ready: bool => true
     failure: string? public
     described: string public
-    others: (path: string, source: string)[] => [(path = "/other.ghul", source = "")]
+    others: (path: string, source: string)[] => [(path = "/other.ghul", source = "other")]
+    is_guess: bool public
+
+    // How many errors the file has more if the other one is there.
+    more_errors: int public
+    _has_other: bool
 
     init() is
         requests = LIST[string]()
@@ -41,6 +46,11 @@ class CHECKER: Editing.Analyzer is
 
         let files = Json.as_array(Json.get(Json.parse(request), "files")!)!
         let file = files[files.count - 1]
+
+        if files.count > 1 then
+            _has_other = Json.as_string(Json.get(files[0], "source")!) !~ ""
+        fi
+
         let path = Json.as_string(Json.get(file, "path")!)!
         let lines = Json.as_string(Json.get(file, "source")!)!.split('\n')
 
@@ -52,7 +62,13 @@ class CHECKER: Editing.Analyzer is
             if line.contains(word)
         ]
 
-        _replies.add("{{\"kind\":\"diagnostics\",\"diagnostics\":[{found |> join(",")}],\"checked_paths\":[\"{path}\"],\"compile_needed\":false}}")
+        let more = [
+            "{{\"path\":\"{path}\",\"start_line\":1,\"start_column\":1,\"end_line\":1,\"end_column\":2,\"severity\":1,\"message\":\"with the other\"}}"
+            for _ in 0..more_errors
+            if _has_other
+        ]
+
+        _replies.add("{{\"kind\":\"diagnostics\",\"diagnostics\":[{found ++ more |> join(",")}],\"checked_paths\":[\"{path}\"],\"compile_needed\":false}}")
     si
 
     take() -> string? is
@@ -104,6 +120,64 @@ the_newest_text_is_checked() is
     assert checker.requests[0].contains("/other.ghul")
     assert !(checker.requests |> skip(1) |> any(r => r.contains("/other.ghul")))
     assert checker.requests[checker.requests.count - 1].contains("\"xad\"")
+si
+
+@test()
+other_files_are_left_out_if_they_add_errors() is
+    let apart = CHECKER()
+    let together = CHECKER()
+    let known = CHECKER()
+
+    apart.is_guess = true
+    apart.more_errors = 1
+    together.is_guess = true
+    known.more_errors = 1
+
+    assert checked("bad", apart, [pause()]).status.contains("1 problem ")
+    assert apart.requests[1].contains("\"source\":\"\"")
+    assert checked("bad", together, [pause()]).status.contains("1 problem ")
+    assert together.requests[2] =~ together.requests[0]
+    assert checked("bad", known, [pause()]).status.contains("2 problems ")
+    assert known.requests.count == 1
+si
+
+@test()
+a_file_without_errors_is_checked_once() is
+    let checker = CHECKER()
+
+    checker.is_guess = true
+    checked("x", checker, [pause()])
+
+    assert checker.requests.count == 1
+si
+
+@test()
+the_files_of_a_folder_are_found() is
+    let folder = "{IO.Path.get_temp_file_name()}.folder"
+    let at = (name: string) => IO.Path.combine(folder, name)
+
+    IO.Directory.create_directory(at("part"))
+    IO.Directory.create_directory(at(".hidden"))
+    IO.Directory.create_directory(at("project"))
+
+    for name in ["main.ghul", "b.ghul", "b.txt", "part/c.ghul", ".hidden/d.ghul", "project/e.ghul", "project/ghul-project.json"] do
+        IO.File.write_all_text(at(name), name)
+    od
+
+    try
+        let found = Editing.FOLDER.beside(at("main.ghul"))
+
+        assert found |> map(f => f.source) |> join() =~ "b.ghul, part/c.ghul"
+        assert found[0].path =~ at("b.ghul")
+
+        for i in 0..50 do
+            IO.File.write_all_text(at("{i}.ghul"), "")
+        od
+
+        assert Editing.FOLDER.beside(at("main.ghul")).count == 0
+    finally
+        IO.Directory.delete(folder, true)
+    yrt
 si
 
 @test()
@@ -172,7 +246,7 @@ si
 
 @test()
 a_dot_that_arrives_with_other_keys_shows_the_names() is
-    assert completed("", [pressed([key_for('a'), key_for('b'), key_for('c'), key_for('.')]), pause(), pressed([plain(IO.KeyCode.TAB)])]) =~ "abc.add"
+    assert completed("", [pasted("abc."), pause(), pressed([plain(IO.KeyCode.TAB)])]) =~ "abc.add"
 si
 
 @test()

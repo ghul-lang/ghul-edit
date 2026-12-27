@@ -5,8 +5,6 @@ use Json.Value
 ///
 /// - path: the whole path of the file
 class COMPILER(path: string): Editing.Analyzer, Ghul.Disposable is
-    MANIFEST: string static => "ghul-project.json"
-
     // The longest reply, in characters.
     REPLY_LIMIT: int static => 100_000_000
 
@@ -30,6 +28,7 @@ class COMPILER(path: string): Editing.Analyzer, Ghul.Disposable is
     is_ready: bool => _child?
     failure: string?
     others: (path: string, source: string)[]
+    is_guess: bool
 
     init(..) is
         _place = IO.Path.get_temp_file_name()
@@ -73,7 +72,7 @@ class COMPILER(path: string): Editing.Analyzer, Ghul.Disposable is
         let folder mut = IO.Path.get_directory_name(_path)
 
         while let f = folder do
-            if IO.File.exists(IO.Path.combine(f, MANIFEST)) then
+            if IO.File.exists(IO.Path.combine(f, Editing.FOLDER.MANIFEST)) then
                 return f
             fi
 
@@ -97,7 +96,7 @@ class COMPILER(path: string): Editing.Analyzer, Ghul.Disposable is
         let project = _project
 
         if !project? then
-            IO.File.write_all_text(IO.Path.combine(_work, MANIFEST), ALONE)
+            IO.File.write_all_text(IO.Path.combine(_work, Editing.FOLDER.MANIFEST), ALONE)
         fi
 
         let folder = project ?? _work
@@ -109,6 +108,9 @@ class COMPILER(path: string): Editing.Analyzer, Ghul.Disposable is
 
         if project? then
             others = SOURCES.of(project, IO.File.read_all_lines(globs)) |> filter(s => s.path !~ _path) |> list()
+        else
+            others = Editing.FOLDER.beside(_path)
+            is_guess = true
         fi
 
         let command = Json.as_array(Json.parse(compiler))! |> map(v => Json.as_string(v)!) |> LIST()

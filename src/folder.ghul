@@ -1,0 +1,63 @@
+namespace Editing is
+    use default
+
+    /// Finds the files that can be parts of the same program as a file, when nothing says which those are.
+    class FOLDER is
+        /// A folder with this file has a project of its own.
+        MANIFEST: string static => "ghul-project.json"
+
+        // If there is more than this below the folder, it isn't one program.
+        MOST_FILES: int static => 50
+        MOST_CHARACTERS: int static => 400_000
+        MOST_FOLDERS: int static => 100
+
+        init() is si
+
+        /// The other `.ghul` files in the folder of a file and in the folders below it, with what is in them. It leaves out
+        /// hidden folders, and those with a project of their own. There aren't any if there are too many for one program.
+        ///
+        /// - path: the whole path of the file
+        beside(path: string) -> (path: string, source: string)[] static is
+            let result = LIST[(path: string, source: string)]()
+            let folders = LIST[string]([IO.Path.get_directory_name(path) ?? "/"])
+            let next mut = 0
+            let length mut = 0
+
+            while next < folders.count do
+                let folder = folders[next]
+
+                next = next + 1
+
+                try
+                    for f in IO.Directory.get_files(folder, "*.ghul") do
+                        if f !~ path then
+                            let source = IO.File.read_all_text(f)
+
+                            length = length + source.length
+
+                            if result.count == MOST_FILES \/ length > MOST_CHARACTERS then
+                                return []
+                            fi
+
+                            result.add((path = f, source = source))
+                        fi
+                    od
+
+                    for f in IO.Directory.get_directories(folder) do
+                        if !(IO.Path.get_file_name(f) ?? "").starts_with(".") /\ !IO.File.exists(IO.Path.combine(f, MANIFEST)) then
+                            folders.add(f)
+                        fi
+                    od
+                catch e: Ghul.Exception
+                    // A folder or file that can't be read is left out.
+                yrt
+
+                if folders.count > MOST_FOLDERS then
+                    return []
+                fi
+            od
+
+            return result
+        si
+    si
+si

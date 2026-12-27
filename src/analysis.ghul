@@ -19,6 +19,9 @@ namespace Editing is
 
         /// The other files of the same program, which the analyzer is given once.
         others: (path: string, source: string)[]
+
+        /// Whether `others` can also be programs of their own. They are then left out if the file has fewer errors without them.
+        is_guess: bool => false
     si
 
     /// A question about a place in the text.
@@ -39,7 +42,10 @@ namespace Editing is
         // The version of the text that was sent last.
         _sent: int
 
-        _is_incomplete: bool
+        // The file as it was sent first, and how many errors it had with the other files. They are null once it is known whether
+        // the others belong to the same program.
+        _first: (path: string, source: string)?
+        _errors: int?
 
         // The question to ask when the analyzer has the newest text, and the one that a reply is due for.
         _next: QUERY?
@@ -101,6 +107,10 @@ namespace Editing is
                 let file = (path = path, source = _text.read(Position(0, 0), _text.end))
                 let is_first = _sent < 0
 
+                if is_first /\ _analyzer.is_guess /\ _analyzer.others.count > 0 then
+                    _first = file
+                fi
+
                 _analyzer.send(ANALYSIS_MESSAGES.edit(if is_first then _analyzer.others ++ [file] else [file] fi))
                 _sent = _text.version
                 _is_asked = true
@@ -109,11 +119,30 @@ namespace Editing is
                 _asked = query
                 _next = null
                 _is_asked = true
-            elif _is_incomplete then
-                _analyzer.send(ANALYSIS_MESSAGES.compile())
-                _is_incomplete = false
-                _is_asked = true
             fi
+        si
+
+        // Gives whether it is known if the other files belong to the same program. If not, this sends another request.
+        _is_known(file: (path: string, source: string), errors: int) -> bool is
+            let with_others = _errors
+
+            if !with_others? then
+                if errors > 0 then
+                    _errors = errors
+                    _analyzer.send(ANALYSIS_MESSAGES.edit((_analyzer.others |> map(o => (path = o.path, source = ""))) ++ [file]))
+                fi
+
+                return errors == 0
+            fi
+
+            if with_others > errors then
+                return true
+            fi
+
+            _first = null
+            _analyzer.send(ANALYSIS_MESSAGES.edit(_analyzer.others ++ [file]))
+
+            return false
         si
 
         // Gives whether the reply says something about the file.
@@ -142,7 +171,14 @@ namespace Editing is
             let check = ANALYSIS_MESSAGES.check(reply)
 
             _is_asked = false
-            _is_incomplete = !check.is_complete
+
+            if let file = _first /\ !_is_known(file, check.problems |> count(p => p.path =~ path /\ p.severity == 1)) then
+                _is_asked = true
+
+                return false
+            fi
+
+            _first = null
 
             if !(check.paths |> any(p => p =~ path)) then
                 return false
