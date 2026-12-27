@@ -5,6 +5,6 @@
     "sources": ["src/**/*.ghul"],
     "dependencies": {
         "ghul-runtime": { "version": ">=64.0.0" },
-        "ghul-editor-support": { "path": "../../ghul-cli/language-library/editor-support" }
+        "ghul-editor-support": { "git": "https://github.com/ghul-lang/ghul-cli", "version": ">=13.11.0", "directory": "editor-support" }
     }
 }
