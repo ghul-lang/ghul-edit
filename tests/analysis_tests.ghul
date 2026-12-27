@@ -13,6 +13,12 @@ class CHECKER: Editing.Analyzer is
     others: (path: string, source: string)[] => [(path = "/other.ghul", source = "other")]
     is_guess: bool public
 
+    // How many more requests it can't answer.
+    unavailable_count: int public
+
+    // How long looking for a reply takes, in milliseconds.
+    reply_wait: int public
+
     // How many errors the file has more if the other one is there.
     more_errors: int public
     _has_other: bool
@@ -25,6 +31,12 @@ class CHECKER: Editing.Analyzer is
 
     send(request: string) is
         requests.add(request)
+
+        if unavailable_count > 0 then
+            unavailable_count = unavailable_count - 1
+            _replies.add("{{\"kind\":\"unavailable\",\"message\":\"there isn't enough memory\"}}")
+            return
+        fi
 
         case ANALYSIS_MESSAGES.kind_of(request)
         when "complete" then
@@ -72,6 +84,10 @@ class CHECKER: Editing.Analyzer is
     si
 
     take() -> string? is
+        if reply_wait > 0 then
+            Concurrency.sleep(reply_wait).wait()
+        fi
+
         if _replies.count == 0 then
             return null
         fi
@@ -109,6 +125,51 @@ the_message_is_shown_on_the_line() is
 
     assert session.status.contains("this is bad")
     assert session.status.contains("1 problem ")
+si
+
+@test()
+the_status_says_why_a_file_cannot_be_checked() is
+    let checker = CHECKER()
+
+    checker.unavailable_count = 100
+
+    let session = checked("bad", checker, [])
+
+    assert session.status.contains("there isn't enough memory") /\ !session.status.contains("problem")
+
+    // Asking for something says it too, and doesn't send a question.
+    let asked = checked("bad", checker, [pressed([control('p')]), pressed([control(' ')]), pause()])
+
+    assert asked.status.contains("there isn't enough memory")
+    assert !(checker.requests |> any(r => r.contains("\"complete\"")))
+si
+
+@test()
+a_file_is_checked_again_when_the_analyzer_is_available() is
+    let checker = CHECKER()
+
+    checker.unavailable_count = 1
+
+    // Typing sends the new text at once.
+    assert checked("bad", checker, [typed("x")]).status.contains("this is bad")
+
+    // The text is sent again without typing, with the other files.
+    checker.unavailable_count = 1
+    checker.is_guess = true
+    checker.requests.clear()
+
+    checker.reply_wait = 20
+
+    let session = checked("bad", checker, [repeat[IO.Key?](null, 100) |> LIST()])
+
+    assert checker.requests.count > 1 /\ checker.requests[1].contains("/other.ghul")
+    assert session.status.contains("this is bad")
+
+    // It waits before each time.
+    checker.unavailable_count = 1000
+    checker.requests.clear()
+    checked("bad", checker, [repeat[IO.Key?](null, 100) |> LIST()])
+    assert checker.requests.count < 10
 si
 
 @test()

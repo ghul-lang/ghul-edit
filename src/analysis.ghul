@@ -11,7 +11,8 @@ namespace Editing is
         /// Sends a request, without waiting for it to arrive.
         send(request: string)
 
-        /// The next reply that has come, or null if there isn't one yet.
+        /// The next reply that has come, or null if there isn't one yet. If the analyzer can't answer now but can later, the reply
+        /// has the kind "unavailable", and a "message" that says why. The editor shows that, and sends the text again after a second.
         take() -> string?
 
         /// Why there won't be any more replies, or null if there can be.
@@ -36,6 +37,9 @@ namespace Editing is
     /// - path: the whole path of the file
     /// - text: what is in it
     class ANALYSIS(analyzer: Analyzer, path: string public, text: TEXT) is
+        // How long to wait before sending the text again to an analyzer that wasn't available, in milliseconds.
+        RETRY_WAIT: long static => 1000L
+
         _analyzer
         _text
 
@@ -53,6 +57,12 @@ namespace Editing is
 
         _is_asked: bool
 
+        // How long the analyzer has been unavailable since it last said so, or null if it is available.
+        _unavailable_time: Time.Stopwatch?
+
+        // The version of the text that it was unavailable for.
+        _refused: int
+
         /// Whether a reply is due, or it is still starting.
         is_waiting: bool => !has_failed /\ (_is_asked \/ !_analyzer.is_ready)
 
@@ -61,6 +71,9 @@ namespace Editing is
 
         /// Whether it has stopped.
         has_failed: bool
+
+        /// Why the file can't be checked now, or null. The analyzer is asked again later.
+        unavailable: string?
 
         /// What the compiler reports about the file, in the order of the lines. It can be about the text as it was a moment ago.
         problems: LIST[ANALYSIS_PROBLEM]
@@ -103,7 +116,14 @@ namespace Editing is
         ask(query: QUERY) is _next = query; si
 
         _ask() is
-            if _sent != _text.version then
+            let is_due =
+                if let time = _unavailable_time then
+                    _refused != _text.version \/ time.elapsed_milliseconds >= RETRY_WAIT
+                else
+                    _sent != _text.version
+                fi
+
+            if is_due then
                 let file = (path = path, source = _text.read(Position(0, 0), _text.end))
                 let is_first = _sent < 0
 
@@ -113,6 +133,7 @@ namespace Editing is
 
                 _analyzer.send(ANALYSIS_MESSAGES.edit(if is_first then _analyzer.others ++ [file] else [file] fi))
                 _sent = _text.version
+                _unavailable_time = null
                 _is_asked = true
             elif let query = _next then
                 _analyzer.send(query.request)
@@ -145,6 +166,9 @@ namespace Editing is
             return false
         si
 
+        _message_of(reply: string) -> string? =>
+            if let value = ANALYSIS_MESSAGES.parse(reply) then ANALYSIS_MESSAGES.text(value, "message") else null fi
+
         // Gives whether the reply says something about the file.
         _read(reply: string) -> bool is
             let kind = ANALYSIS_MESSAGES.kind_of(reply) ?? ""
@@ -163,6 +187,22 @@ namespace Editing is
                 _asked = null
 
                 return false
+            when "unavailable" then
+                _is_asked = false
+                _asked = null
+                _unavailable_time = Time.Stopwatch.start_new()
+                _refused = _sent
+                unavailable = _message_of(reply) ?? "the file can't be checked now"
+                problems.clear()
+
+                if _first? then
+                    // Send the other files again too.
+                    _first = null
+                    _errors = null
+                    _sent = -1
+                fi
+
+                return true
             when "diagnostics" then
             else
                 return false
@@ -171,6 +211,7 @@ namespace Editing is
             let check = ANALYSIS_MESSAGES.check(reply)
 
             _is_asked = false
+            unavailable = null
 
             if let file = _first /\ !_is_known(file, check.problems |> count(p => p.path =~ path /\ p.severity == 1)) then
                 _is_asked = true
