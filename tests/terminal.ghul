@@ -6,6 +6,13 @@ use IO.KeyCode
 class TERMINAL(columns: int public, rows: int public) is
     _cells: LIST[LIST[string]]
     _is_reverse: bool
+
+    // The color that is on, or an empty string.
+    _color: string
+
+    // The color of each cell.
+    _colors: LIST[LIST[string]]
+
     row: int
     column: int
 
@@ -19,6 +26,8 @@ class TERMINAL(columns: int public, rows: int public) is
 
     _clear() is
         _cells = 0..rows |> map(_ => repeat(" ", columns) |> LIST()) |> LIST()
+        _colors = 0..rows |> map(_ => repeat("", columns) |> LIST()) |> LIST()
+        _color = ""
     si
 
     write(text: string) is
@@ -37,6 +46,8 @@ class TERMINAL(columns: int public, rows: int public) is
                     is_wrong = true
                 else
                     _cells[row][column] = if _is_reverse then "[{text.substring(i, next - i)}]" else text.substring(i, next - i) fi
+
+                    _colors[row][column] = _color
 
                     if width == 2 then
                         _cells[row][column + 1] = ""
@@ -66,8 +77,10 @@ class TERMINAL(columns: int public, rows: int public) is
             row = _number(parts[0]) - 1
             column = _number(parts[1]) - 1
         when 'K' then
-            for c in column..columns do _cells[row][c] = " " od
-        when 'm' then _is_reverse = values =~ "7"
+            for c in column..columns do _cells[row][c] = " "; _colors[row][c] = "" od
+        when 'm' then
+            _is_reverse = values =~ "7"
+            _color = if values =~ "" \/ _is_reverse then "" else values fi
         when 'h', 'l' then
             if !values.starts_with("?") then is_wrong = true fi
         else is_wrong = true
@@ -77,6 +90,23 @@ class TERMINAL(columns: int public, rows: int public) is
     si
 
     _number(text: string) -> int => text |> reduce(0, (n, c) => n * 10 + int(c) - int('0'))
+
+    /// A row, with the color before each part that has one, as in `<34>let<>`.
+    colored(index: int) -> string is
+        let result = Text.StringBuilder()
+        let last mut = ""
+
+        for column in 0..columns do
+            if _colors[index][column] !~ last then
+                last = _colors[index][column]
+                result.append("<{last}>")
+            fi
+
+            result.append(_cells[index][column])
+        od
+
+        return result.to_string().trim_end()
+    si
 
     /// A row, without the spaces at its end. What is selected is in brackets.
     [index: int]: string => (_cells[index] |> string()).replace("][", "").trim_end()
@@ -129,14 +159,14 @@ class PLACE: Editing.System is
 si
 
 // What an editor did with a file and some keys.
-class SESSION(content: string?, keys: LIST[Key?]) is
+class SESSION(content: string?, keys: LIST[Key?], extension: string) is
     path: string
     terminal: TERMINAL
     editor: Editing.EDITOR
     place: PLACE
 
     init(..) is
-        path = IO.Path.get_temp_file_name()
+        path = "{IO.Path.get_temp_file_name()}{extension}"
 
         if content? then
             IO.File.write_all_text(path, content)
@@ -151,6 +181,8 @@ class SESSION(content: string?, keys: LIST[Key?]) is
             PRESSED(keys, () is si),
             place,
             text => terminal.write(text))
+
+        editor.palette = Ghul.Cli.Repl.PALETTE.dark(Ghul.Cli.Repl.ColourDepth.SIXTEEN)
         editor.run()
 
         assert !terminal.is_wrong else "the terminal was given something wrong"

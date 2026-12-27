@@ -30,6 +30,11 @@ namespace Editing is
         /// The cursor, the selection and what is shown.
         view: VIEW
 
+        /// The colors for ghūl source, or null for none. Set it before `run`.
+        palette: Ghul.Cli.Repl.PALETTE? public
+
+        _coloring: COLORING?
+
         // The question that is open, and what was typed for it.
         _question: Question?
         _typed: string
@@ -63,6 +68,7 @@ namespace Editing is
 
         /// Runs until the user quits or the input ends.
         run() is
+            _coloring = if let colors = palette /\ COLORING.can_color(_document.path) then COLORING(view.text, colors) else null fi
             _measure()
             _screen.open()
 
@@ -411,7 +417,7 @@ namespace Editing is
         _draw() is
             view.scroll(_screen.columns, _rows)
 
-            let result = LIST(Drawing.rows(view, _screen.columns, _rows))
+            let result = LIST(Drawing.rows(view, _screen.columns, _rows, _coloring))
 
             // The last column of the last row is left alone, because some terminals scroll after it.
             let columns = _screen.columns - 1

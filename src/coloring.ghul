@@ -1,0 +1,94 @@
+namespace Editing is
+    use default
+    use Ghul.Cli.Repl.PALETTE
+    use Ghul.Repl.Host.GHUL_LEXER
+    use Ghul.Repl.Host.TokenKind
+
+    /// Part of a line in a color.
+    ///
+    /// - start: the index where it starts
+    /// - end: the index after its end
+    /// - code: the escape sequence that starts the color
+    class COLORED(start: int public, end: int public, code: string public);
+
+    /// Finds the colors for the lines of ghūl source.
+    ///
+    /// - text: the source
+    /// - palette: the colors
+    class COLORING(text: TEXT, palette: PALETTE) is
+        COMMENT_START: string static => "/*"
+        COMMENT_END: string static => "*/"
+
+        _text
+        _palette
+
+        // Whether each line starts inside a comment that an earlier line started. It has only the lines that were needed so far.
+        _is_inside: LIST[bool]
+
+        init(..) is
+            _is_inside = LIST[bool]([false])
+        si
+
+        /// Whether a file has source that this can color.
+        can_color(path: string) -> bool static => path.ends_with(".ghul")
+
+        /// The colored parts of a line, in order.
+        [line: int]: COLORED[] is
+            _find_comments(line)
+            return _of(_text[line], _is_inside[line])
+        si
+
+        _of(line: string, is_inside: bool) -> COLORED[] =>
+            _spans(line, is_inside)
+                |> map((start, end, kind) => COLORED(start, end, _palette.code(kind)))
+                |> filter(c => c.code.length > 0)
+                |> list()
+
+        // Splits a line. If it starts inside a comment, it is split as if the comment started just before it.
+        _spans(line: string, is_inside: bool) -> (start: int, end: int, kind: TokenKind)[] is
+            let before = if is_inside then COMMENT_START else "" fi
+
+            return GHUL_LEXER.spans("{before}{line}")
+                |> map(s => (start = max(0, s.start - before.length), end = s.start + s.length - before.length, kind = s.kind))
+                |> list()
+        si
+
+        // Finds out about the lines up to one, from the first that isn't known.
+        _find_comments(line: int) is
+            let known = min(_is_inside.count, _text.take_first_changed() + 1)
+
+            _is_inside.remove_range(known, _is_inside.count - known)
+
+            while _is_inside.count <= line do
+                let last = _is_inside.count - 1
+
+                _is_inside.add(_ends_inside(_text[last], _is_inside[last]))
+            od
+        si
+
+        // Whether a line ends inside a comment that goes on in the next line.
+        _ends_inside(line: string, is_inside: bool) -> bool is
+            // Most lines don't need to be split to know.
+            if is_inside /\ !line.contains(COMMENT_END) then
+                return true
+            elif !is_inside /\ !line.contains(COMMENT_START) then
+                return false
+            fi
+
+            let spans = _spans(line, is_inside)
+
+            if spans.count == 0 then
+                return is_inside
+            fi
+
+            let (start, end, kind) = spans[spans.count - 1]
+            let starts_inside = is_inside /\ start == 0
+
+            return
+                kind == TokenKind.COMMENT /\
+                end == line.length /\
+                (starts_inside \/ line.substring(start).starts_with(COMMENT_START)) /\
+                !(line.ends_with(COMMENT_END) /\ (starts_inside \/ end - start >= 4))
+        si
+    si
+si

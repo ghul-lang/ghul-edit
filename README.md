@@ -54,6 +54,12 @@ If another program has changed the file since you opened it, the editor asks bef
 
 A control character in the file is shown as `·`.
 
+## colors
+
+The editor shows the source in `.ghul` files in color. It uses colors for a dark background, unless your terminal sets
+`COLORFGBG` to say that it has a light one. To choose yourself, set `EDIT_THEME` to `dark`, `light` or `none`. If you set
+`NO_COLOR`, the editor doesn't use colors.
+
 ## using it in a program
 
 `src/` is a source library that doesn't depend on Linux. Name it in your `ghul-project.json`, and the `ghul` command
@@ -67,7 +73,7 @@ fetches it and compiles it into your program:
 ```
 
 Your program implements `Editing.System`, which gives the editor the size of the screen. `command/main.ghul` and
-`command/linux.ghul` are an example.
+`command/linux.ghul` are an example. To have colors, set the editor's `palette` before you call `run`.
 
 ## running the tests
 
