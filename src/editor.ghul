@@ -19,6 +19,9 @@ namespace Editing is
         // How long to wait for a key before the size is read again.
         WAIT: int static => 250
 
+        // How long to wait for a key at a time while the analyzer is to reply.
+        REPLY_WAIT: int static => 10
+
         // A key that comes this soon after Enter was pasted, not typed.
         PASTE_WAIT: int static => 15
 
@@ -33,7 +36,14 @@ namespace Editing is
         /// The colors for ghūl source, or null for none. Set it before `run`.
         palette: Ghul.Cli.Repl.PALETTE? public
 
+        /// The compiler's analyzer, or null if there isn't one. Set it before `run`.
+        analyzer: Analyzer? public
+
         _coloring: COLORING?
+        _analysis: ANALYSIS?
+
+        // The list that is open.
+        _list: CHOICES?
 
         // The question that is open, and what was typed for it.
         _question: Question?
@@ -60,7 +70,7 @@ namespace Editing is
             _typed = ""
             _wanted = ""
             _copied = ""
-            _message = if document.is_new then "new file" else "Ctrl-S saves, Ctrl-Q quits" fi
+            _message = if document.is_new then "new file" else "Ctrl-S saves, Ctrl-Q quits, Ctrl-K has more" fi
 
             // A file that is indented with tabs, such as a makefile, gets more of them.
             _tab = if 0..document.text.count |> any(i => document.text[i].starts_with('\t')) then "\t" else "    " fi
@@ -69,6 +79,11 @@ namespace Editing is
         /// Runs until the user quits or the input ends.
         run() is
             _coloring = if let colors = palette /\ COLORING.can_color(_document.path) then COLORING(view.text, colors) else null fi
+            _analysis = if let a = analyzer /\ COLORING.can_color(_document.path) then
+                ANALYSIS(a, IO.Path.get_full_path(_document.path), view.text)
+            else
+                null
+            fi
             _measure()
             _screen.open()
 
@@ -76,7 +91,7 @@ namespace Editing is
                 _draw()
 
                 while !_is_done do
-                    if let key = _read(WAIT) then
+                    if let key = _wait() then
                         _press(key)
 
                         // Whatever is already waiting comes before the screen, so a paste is drawn once.
@@ -104,6 +119,44 @@ namespace Editing is
             yrt
         si
 
+        // Waits for a key, and gives null if there is something else to show or the size should be read.
+        _wait() -> IO.Key? is
+            let left mut = WAIT
+
+            while left > 0 do
+                if _update_analysis() then
+                    return null
+                fi
+
+                let time = if _analysis? /\ _analysis.is_waiting then REPLY_WAIT else left fi
+
+                if let key = _read(time) then
+                    return key
+                elif _keys.is_waiting then
+                    return null
+                fi
+
+                left = left - time
+            od
+
+            return null
+        si
+
+        // Gives whether there is something new to show.
+        _update_analysis() -> bool is
+            let analysis = _analysis
+
+            if !analysis? \/ !analysis.update() then
+                return false
+            fi
+
+            if analysis.has_failed then
+                _message = analyzer?.failure ?? ""
+            fi
+
+            return true
+        si
+
         _read(wait_ms: int) -> IO.Key? is
             if let held = _held then
                 _held = null
@@ -123,7 +176,9 @@ namespace Editing is
             _message = ""
 
             try
-                if _question? then
+                if let list = _list then
+                    _choose(list, key)
+                elif _question? then
                     _answer(key)
                 elif let text = _text_of(key) then
                     _type(text)
@@ -239,6 +294,7 @@ namespace Editing is
             when IO.KeyCode.BACKSPACE then view.erase(view.before(false))
             when IO.KeyCode.DELETE then view.erase(view.after(key.control))
             when IO.KeyCode.F3 then _find_next(key.shift)
+            when IO.KeyCode.F8 then _next_problem(key.shift)
             when IO.KeyCode.CHARACTER then
                 if key.control /\ !key.alt then
                     _control(key.character)
@@ -255,6 +311,8 @@ namespace Editing is
                 _start = view.from
                 _ask(Question.FIND, if view.is_selected /\ view.from.line == view.to.line then view.selected else "" fi)
             when 'g' then _ask(Question.LINE, "")
+            when 'k' then _list = _actions()
+            when 'p' then _next_problem(false)
             when 'q' then
                 if view.text.is_changed then
                     _ask(Question.SAVE_BEFORE_QUIT, "")
@@ -275,6 +333,82 @@ namespace Editing is
             when 'z' then _changed(view.text.undo(), "there isn't a change to undo")
             else
             esac
+        si
+
+        // The list of what the editor can do beside the common keys.
+        _actions() -> CHOICES => CHOICES("Choose a letter", [
+            CHOICE('p', "Next problem", "Ctrl-P, F8", () => _next_problem(false)),
+            CHOICE('o', "Previous problem", "Shift-F8", () => _next_problem(true)),
+            CHOICE('l', "List of problems", "", () => _list_problems()),
+            CHOICE('g', "Find next", "F3", () => _find_next(false)),
+            CHOICE('v', "Find previous", "Shift-F3", () => _find_next(true)),
+            CHOICE('y', "Delete the next word", "Ctrl-Delete", () => view.erase(view.after(true)))
+        ])
+
+        // The analysis if it has found problems. If not, there is a message that says why.
+        _with_problems() -> ANALYSIS? is
+            let analysis = _analysis
+
+            if analysis? /\ analysis.problems.count > 0 then
+                return analysis
+            fi
+
+            _message =
+                if !analysis? then "the compiler doesn't check this file"
+                elif analysis.has_failed then analyzer?.failure ?? ""
+                elif !analysis.is_ready then "the compiler hasn't replied yet"
+                else "there aren't any problems" fi
+
+            return null
+        si
+
+        _next_problem(is_backwards: bool) is
+            if let analysis = _with_problems(), problem = analysis.next(view.cursor, is_backwards) then
+                view.move(analysis.place(problem), false)
+            fi
+        si
+
+        _list_problems() is
+            if let analysis = _with_problems() then
+                _list = CHOICES("Problems", [
+                    CHOICE(null, "{p.start_line}: {p.message}", "", () => view.move(analysis.place(p), false))
+                    for p in analysis.problems
+                ])
+            fi
+        si
+
+        // A key while a list is open.
+        _choose(list: CHOICES, key: IO.Key) is
+            let page = max(1, _list_rows)
+
+            case key.code
+            when IO.KeyCode.ESCAPE then _list = null
+            when IO.KeyCode.UP then list.move(-1)
+            when IO.KeyCode.DOWN then list.move(1)
+            when IO.KeyCode.PAGE_UP then list.move(-page)
+            when IO.KeyCode.PAGE_DOWN then list.move(page)
+            when IO.KeyCode.HOME then list.move(-list.shown.count)
+            when IO.KeyCode.END then list.move(list.shown.count)
+            when IO.KeyCode.ENTER, IO.KeyCode.TAB then _run(list.choice)
+            when IO.KeyCode.BACKSPACE then
+                list.look_for(list.typed.substring(0, Line.previous(list.typed, list.typed.length)))
+            when IO.KeyCode.CHARACTER then
+                if key.control /\ key.character == 'k' then
+                    _list = null
+                elif list.has_letters then
+                    _run(list.by_letter(key.character))
+                elif let text = _text_of(key) then
+                    list.look_for("{list.typed}{text}")
+                fi
+            else
+            esac
+        si
+
+        _run(choice: CHOICE?) is
+            if choice? then
+                _list = null
+                choice.run()
+            fi
         si
 
         _copy() is
@@ -411,18 +545,48 @@ namespace Editing is
             fi
         si
 
-        // The rows for the text. The last row of the screen is the status line.
-        _rows: int => _screen.rows - 1
+        // The rows for the text. A list can be under it, and the last row of the screen is the status line.
+        _rows: int => _screen.rows - 1 - _list_rows
+
+        // The rows for the list that is open, which leaves at least half of the screen for the text.
+        _list_rows: int => if let list = _list then min(list.shown.count, _screen.rows / 2) else 0 fi
+
+        // The parts of a line that have a color.
+        _colors(line: int) -> COLORED[] is
+            let colors = if let c = _coloring then c[line] else [] fi
+
+            return if let a = _analysis then Drawing.over(colors, a.marks(line, is_error => _mark(is_error))) else colors fi
+        si
+
+        // How a problem is shown, over the color of the text.
+        _mark(is_error: bool) -> string => "{Drawing.UNDERLINE}{palette?.problem_code(is_error) ?? ""}"
+
+        _problem_at(line: int) -> string =>
+            if let analysis = _analysis, problem = analysis.at(line) then problem.message else "" fi
+
+        // What the row at the bottom says at its right end.
+        _summary(line: int, column: int) -> string is
+            let count = if let a = _analysis then a.problems.count else 0 fi
+            let problems = if count == 0 then "" elif count == 1 then "1 problem  " else "{count} problems  " fi
+
+            return "{problems}{line + 1}:{column + 1}"
+        si
 
         _draw() is
             view.scroll(_screen.columns, _rows)
 
-            let result = LIST(Drawing.rows(view, _screen.columns, _rows, _coloring))
+            let result = LIST(Drawing.rows(view, _screen.columns, _rows, line => _colors(line)))
 
             // The last column of the last row is left alone, because some terminals scroll after it.
             let columns = _screen.columns - 1
 
-            if let question = _question then
+            if let list = _list then
+                let left = "{list.title}: {list.typed}"
+
+                result.add_range(list.rows(_screen.columns, _list_rows))
+                result.add(Drawing.status(left, "Escape closes the list", columns))
+                _screen.show(result, _screen.rows - 1, min(Line.column_of(left, left.length), columns - 1))
+            elif let question = _question then
                 let label = _label(question)
                 let end = Drawing.end_of(_typed, max(0, columns - label.length - _message.length - 4))
                 let left = "{label}{end}"
@@ -433,9 +597,10 @@ namespace Editing is
                 let cursor = view.cursor
                 let column = Line.column_of(view.text[cursor.line], cursor.column)
                 let name = "{_document.name}{if view.text.is_changed then " *" else "" fi}"
-                let left = if _message.length > 0 then "{name}  {_message}" else name fi
+                let message = if _message.length > 0 then _message else _problem_at(cursor.line) fi
+                let left = if message.length > 0 then "{name}  {message}" else name fi
 
-                result.add(Drawing.status(left, "{cursor.line + 1}:{column + 1}", columns))
+                result.add(Drawing.status(left, _summary(cursor.line, column), columns))
                 _screen.show(result, cursor.line - view.top, column - view.left)
             fi
         si

@@ -33,6 +33,9 @@ namespace Editing is
             _changes = LIST[_CHANGE]()
         si
 
+        /// A number that is different after each change.
+        version: int
+
         /// Gives the first line that has changed since this was last called. If nothing has changed, it is a line after the end.
         take_first_changed() -> int is
             let result = _first_changed
@@ -206,6 +209,7 @@ namespace Editing is
             let after = _lines[to.line].substring(to.column)
 
             _first_changed = min(_first_changed, from.line)
+            version = version + 1
 
             if !text.contains('\n') then
                 _lines[from.line] = "{before}{text}{after}"

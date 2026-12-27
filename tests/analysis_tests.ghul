@@ -1,0 +1,134 @@
+use default
+
+// An analyzer that reports each `bad` in the text as an error, and each `odd` as a warning.
+class CHECKER: Editing.Analyzer is
+    requests: LIST[string]
+    _replies: LIST[string]
+
+    is_ready: bool => true
+    failure: string? public
+    others: (path: string, source: string)[] => [(path = "/other.ghul", source = "")]
+
+    init() is
+        requests = LIST[string]()
+        _replies = LIST[string]()
+    si
+
+    send(request: string) is
+        requests.add(request)
+
+        let files = Json.as_array(Json.get(Json.parse(request), "files")!)!
+        let file = files[files.count - 1]
+        let path = Json.as_string(Json.get(file, "path")!)!
+        let lines = Json.as_string(Json.get(file, "source")!)!.split('\n')
+
+        let found = [
+            "{{\"path\":\"{path}\",\"start_line\":{i + 1},\"start_column\":{line.index_of(word) + 1},\"end_line\":{i + 1},"
+            "\"end_column\":{line.index_of(word) + 4},\"severity\":{if word =~ "bad" then 1 else 2 fi},\"message\":\"this is {word}\"}}"
+            for (i, line) in lines |> index()
+            for word in ["bad", "odd"]
+            if line.contains(word)
+        ]
+
+        _replies.add("{{\"kind\":\"diagnostics\",\"diagnostics\":[{found |> join(",")}],\"checked_paths\":[\"{path}\"],\"compile_needed\":false}}")
+    si
+
+    take() -> string? is
+        if _replies.count == 0 then
+            return null
+        fi
+
+        let result = _replies[0]
+
+        _replies.remove_at(0)
+
+        return result
+    si
+si
+
+checked(content: string, checker: CHECKER, parts: LIST[IO.Key?][]) -> SESSION is
+    let session = SESSION(content, all(([pause()] ++ parts) |> list()), ".ghul", checker)
+
+    session.saved()
+
+    return session
+si
+
+// Time for a reply to come.
+pause() -> LIST[IO.Key?] => repeat[IO.Key?](null, 2) |> LIST()
+
+@test()
+problems_are_marked_and_counted() is
+    let session = checked("x\nbad odd", CHECKER(), [])
+
+    assert session.status.ends_with("2 problems  1:1")
+    assert session.terminal.colored(1).contains("bad<> ")
+si
+
+@test()
+the_message_is_shown_on_the_line() is
+    let session = checked("bad", CHECKER(), [pressed([plain(IO.KeyCode.RIGHT)])])
+
+    assert session.status.contains("this is bad")
+    assert session.status.contains("1 problem ")
+si
+
+@test()
+the_newest_text_is_checked() is
+    let checker = CHECKER()
+    let session = checked("bad", checker, [typed("x"), pressed([plain(IO.KeyCode.DELETE)]), pause()])
+
+    assert session.status.ends_with("1:2") /\ !session.status.contains("problem")
+    assert checker.requests[0].contains("/other.ghul")
+    assert !(checker.requests |> skip(1) |> any(r => r.contains("/other.ghul")))
+    assert checker.requests[checker.requests.count - 1].contains("\"xad\"")
+si
+
+@test()
+next_and_previous_problem_go_round() is
+    let content = "x\nbad\n odd"
+
+    assert checked(content, CHECKER(), [pressed([control('p')])]).status.ends_with("2:1")
+    assert checked(content, CHECKER(), [pressed([plain(IO.KeyCode.F8), plain(IO.KeyCode.F8)])]).status.ends_with("3:2")
+    assert checked(content, CHECKER(), [pressed([control('p'), control('p'), control('p')])]).status.ends_with("2:1")
+    assert checked(content, CHECKER(), [pressed([shift(IO.KeyCode.F8)])]).status.ends_with("3:2")
+    assert checked("x", CHECKER(), [pressed([control('p')])]).status.contains("there aren't any")
+si
+
+@test()
+a_letter_chooses_from_the_list_of_actions() is
+    let open = checked("x\nbad", CHECKER(), [pressed([control('k')])])
+
+    assert open.terminal[2].contains("P  Next problem")
+    assert open.status.starts_with("Choose a letter")
+    assert checked("x\nbad", CHECKER(), [pressed([control('k'), key_for('p')])]).status.ends_with("2:1")
+    assert checked("x\nbad", CHECKER(), [pressed([control('k'), plain(IO.KeyCode.DOWN), plain(IO.KeyCode.ENTER)])]).status.ends_with("2:1")
+    assert checked("x\nbad", CHECKER(), [pressed([control('k'), plain(IO.KeyCode.ESCAPE)])]).status.ends_with("1:1")
+si
+
+@test()
+the_list_of_problems_can_be_searched() is
+    let session = checked("bad\nx\n odd", CHECKER(), [pressed([control('k'), key_for('l'), key_for('o'), key_for('d'), plain(IO.KeyCode.ENTER)])])
+
+    assert session.status.ends_with("3:2")
+si
+
+@test()
+a_failure_is_shown_once_and_editing_goes_on() is
+    let checker = CHECKER()
+
+    checker.failure = "it stopped"
+
+    let session = checked("bad", checker, [])
+
+    assert session.status.contains("it stopped")
+    assert !checked("bad", checker, [typed("x")]).status.contains("it stopped")
+si
+
+@test()
+marks_go_over_colors() is
+    let part = (start: int, end: int, code: string) => Editing.COLORED(start, end, code)
+    let parts = Editing.Drawing.over([part(0, 6, "a"), part(8, 9, "b")], [part(2, 4, "m"), part(5, 8, "n")])
+
+    assert parts |> map(p => "{p.start}{p.code}{p.end}") |> join() =~ "0a2, 2m4, 4a5, 5n8, 8b9"
+si

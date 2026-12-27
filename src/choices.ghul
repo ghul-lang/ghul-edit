@@ -1,0 +1,78 @@
+namespace Editing is
+    use default
+
+    /// Something that a list has.
+    ///
+    /// - letter: the letter that chooses it, or null if letters look for text in the list
+    /// - label: what the list shows
+    /// - detail: what it shows after that, such as the keys that do the same
+    /// - run: does it
+    class CHOICE(letter: char? public, label: string public, detail: string public, run: () -> void public);
+
+    /// A list to choose from.
+    ///
+    /// - title: what it is a list of
+    /// - all: what it has
+    class CHOICES(title: string public, all: CHOICE[]) is
+        _all
+
+        /// What was typed to look for.
+        typed: string
+
+        /// What is in the list now.
+        shown: LIST[CHOICE]
+
+        /// The index of the one that Enter chooses.
+        selected: int
+
+        _top: int
+
+        init(..) is
+            typed = ""
+            _find()
+        si
+
+        /// The one that a letter chooses, or null.
+        by_letter(letter: char) -> CHOICE? => shown |> find(c => (c.letter ?? '\n') == letter.to_lower())
+
+        /// Whether letters choose, and don't look for text.
+        has_letters: bool => _all |> any(c => c.letter?)
+
+        /// The one that Enter chooses, or null if the list is empty.
+        choice: CHOICE? => if selected < shown.count then shown[selected] else null fi
+
+        /// Changes what is looked for.
+        look_for(typed: string) is
+            self.typed = typed
+            _find()
+        si
+
+        /// Selects the one that is some places further, or the last or first one.
+        move(count: int) is selected = clamp(selected + count, 0, max(0, shown.count - 1)); si
+
+        _find() is
+            shown = _all |> filter(c => c.label.to_lower().contains(typed.to_lower())) |> LIST()
+            selected = 0
+            _top = 0
+        si
+
+        /// The rows of the list, with the selected one in reverse.
+        ///
+        /// - columns: the width of the screen
+        /// - count: how many rows there can be
+        rows(columns: int, count: int) -> string{} is
+            _top = clamp(_top, selected - count + 1, selected)
+
+            let width = (shown |> map(c => Line.column_of(c.label, c.label.length)) |> max()) ?? 0
+
+            for i in _top..min(_top + count, shown.count) do
+                let item = shown[i]
+                let letter = if let l = item.letter then "{l.to_upper()}  " else "" fi
+                let space = "".pad_right(width - Line.column_of(item.label, item.label.length))
+                let line = " {letter}{item.label}{space}  {item.detail}".pad_right(columns)
+
+                yield Drawing.row(line, 0, columns, 0, if i == selected then line.length else 0 fi, [])
+            od
+        si
+    si
+si

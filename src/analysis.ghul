@@ -1,0 +1,172 @@
+namespace Editing is
+    use default
+    use Ghul.Repl.ANALYSIS_MESSAGES
+    use Ghul.Repl.ANALYSIS_PROBLEM
+
+    /// The compiler's analyzer, which reads requests and writes replies. Each is a line that `ANALYSIS_MESSAGES` makes or reads.
+    trait Analyzer open is
+        /// Whether it can take a request yet. Until then, `take` gives it time to start.
+        is_ready: bool
+
+        /// Sends a request, without waiting for it to arrive.
+        send(request: string)
+
+        /// The next reply that has come, or null if there isn't one yet.
+        take() -> string?
+
+        /// Why there won't be any more replies, or null if there can be.
+        failure: string?
+
+        /// The other files of the same program, which the analyzer is given once.
+        others: (path: string, source: string)[]
+    si
+
+    /// What the analyzer knows about the file that is open. It has one request at a time, and then gets the newest text.
+    ///
+    /// - analyzer: where requests go
+    /// - path: the whole path of the file
+    /// - text: what is in it
+    class ANALYSIS(analyzer: Analyzer, path: string, text: TEXT) is
+        _analyzer
+        _path
+        _text
+
+        // The version of the text that was sent last.
+        _sent: int
+
+        _is_incomplete: bool
+
+        _is_asked: bool
+
+        /// Whether a reply is due, or it is still starting.
+        is_waiting: bool => !has_failed /\ (_is_asked \/ !_analyzer.is_ready)
+
+        /// Whether it has replied about the file.
+        is_ready: bool
+
+        /// Whether it has stopped.
+        has_failed: bool
+
+        /// What the compiler reports about the file, in the order of the lines. It can be about the text as it was a moment ago.
+        problems: LIST[ANALYSIS_PROBLEM]
+
+        init(..) is
+            _sent = -1
+            problems = LIST[ANALYSIS_PROBLEM]()
+        si
+
+        /// Reads the replies that have come, and sends the text if it has changed. Gives whether there is something new to show.
+        update() -> bool is
+            if has_failed then
+                return false
+            fi
+
+            let is_new mut = false
+
+            while let reply = _analyzer.take() do
+                is_new = _read(reply) \/ is_new
+            od
+
+            if _analyzer.failure? then
+                has_failed = true
+                problems.clear()
+
+                return true
+            fi
+
+            if _analyzer.is_ready /\ !_is_asked then
+                _ask()
+            fi
+
+            return is_new
+        si
+
+        _ask() is
+            if _sent != _text.version then
+                let file = (path = _path, source = _text.read(Position(0, 0), _text.end))
+                let is_first = _sent < 0
+
+                _analyzer.send(ANALYSIS_MESSAGES.edit(if is_first then _analyzer.others ++ [file] else [file] fi))
+                _sent = _text.version
+                _is_asked = true
+            elif _is_incomplete then
+                _analyzer.send(ANALYSIS_MESSAGES.compile())
+                _is_incomplete = false
+                _is_asked = true
+            fi
+        si
+
+        // Gives whether the reply says something about the file.
+        _read(reply: string) -> bool is
+            let kind = ANALYSIS_MESSAGES.kind_of(reply) ?? ""
+
+            if kind =~ "error" then
+                _is_asked = false
+            fi
+
+            if kind !~ "diagnostics" then
+                return false
+            fi
+
+            let check = ANALYSIS_MESSAGES.check(reply)
+
+            _is_asked = false
+            _is_incomplete = !check.is_complete
+
+            if !(check.paths |> any(p => p =~ _path)) then
+                return false
+            fi
+
+            is_ready = true
+            problems = check.problems
+                |> filter(p => p.path =~ _path /\ p.severity <= 2)
+                |> sort((a, b) => if a.start_line != b.start_line then a.start_line - b.start_line else a.start_column - b.start_column fi)
+                |> LIST()
+
+            return true
+        si
+
+        /// Where a problem starts, which is moved into the text if that has become shorter.
+        place(problem: ANALYSIS_PROBLEM) -> Position is
+            let line = clamp(problem.start_line - 1, 0, _text.count - 1)
+
+            return Position(line, clamp(problem.start_column - 1, 0, _text[line].length))
+        si
+
+        /// The first problem that starts in a line, or null. An error comes before a warning.
+        at(line: int) -> ANALYSIS_PROBLEM? is
+            let here = problems |> filter(p => place(p).line == line) |> LIST()
+
+            return here |> find(p => p.severity == 1) ?? (here |> first())
+        si
+
+        /// The next problem after a place, or the last one before it. It goes on from the other end of the text.
+        next(from: Position, is_backwards: bool) -> ANALYSIS_PROBLEM? =>
+            if is_backwards then
+                let before = problems |> filter(p => place(p) < from) |> LIST()
+                let all = if before.count > 0 then before else problems fi
+
+                if all.count > 0 then all[all.count - 1] else null fi
+            else
+                problems |> find(p => from < place(p)) ?? (problems |> first())
+            fi
+
+        /// The parts of a line that have problems.
+        ///
+        /// - code: gives the escape sequence for an error, or for a warning
+        marks(line: int, code: (bool) -> string) -> COLORED[] =>
+            problems
+                |> filter(p => place(p).line == line)
+                |> map(p => _mark(p, _text[line], code(p.severity == 1)))
+                |> list()
+
+        _mark(problem: ANALYSIS_PROBLEM, line: string, code: string) -> COLORED is
+            let end = if problem.end_line > problem.start_line then line.length else min(problem.end_column - 1, line.length) fi
+
+            // It has at least one character, which is the last one if the problem is at the end of the line.
+            let start = max(0, min(place(problem).column, line.length - 1))
+
+            return COLORED(start, max(end, start + 1), code)
+        si
+    si
+si

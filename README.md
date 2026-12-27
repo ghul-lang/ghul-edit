@@ -33,8 +33,12 @@ If the file doesn't exist, the editor creates it when you save.
 | Ctrl-Z, Ctrl-Y | undo and redo |
 | Ctrl-F | find text as you type it. Enter or F3 goes to the next match, and Shift-F3 to the previous one |
 | Ctrl-G | go to a line |
+| Ctrl-P or F8 | go to the next problem. Shift-F8 goes to the previous one |
+| Ctrl-K | open a list of actions, each with a letter that chooses it |
 | Ctrl-S | save |
 | Ctrl-Q | quit. If you have unsaved changes, the editor asks whether to save them |
+
+If your keyboard doesn't have function keys, use Ctrl-K instead: it has the same actions.
 
 Copying and pasting works inside the editor. To paste from another program, use your terminal's own paste command.
 
@@ -60,6 +64,19 @@ The editor shows the source in `.ghul` files in color. It uses colors for a dark
 `COLORFGBG` to say that it has a light one. To choose yourself, set `EDIT_THEME` to `dark`, `light` or `none`. If you set
 `NO_COLOR`, the editor doesn't use colors.
 
+## errors and warnings
+
+While you edit a `.ghul` file, the editor runs the ghūl compiler to check it. It underlines errors and warnings, and the
+bottom row shows how many there are, and the message for the line that the cursor is in. To see all the messages, press
+Ctrl-K and then L.
+
+If there is a `ghul-project.json` in the file's directory, or in one above it, the compiler checks the file with the rest
+of that project. If not, it checks the file by itself. In a large project, the first check can take many seconds. You can
+go on editing until it finishes.
+
+The editor uses the compiler that `ghul build` uses. If it can't find the `ghul` command, it says so, and you can
+edit the file without the checks.
+
 ## using it in a program
 
 `src/` is a source library that doesn't depend on Linux. Name it in your `ghul-project.json`, and the `ghul` command
@@ -73,7 +90,8 @@ fetches it and compiles it into your program:
 ```
 
 Your program implements `Editing.System`, which gives the editor the size of the screen. `command/main.ghul` and
-`command/linux.ghul` are an example. To have colors, set the editor's `palette` before you call `run`.
+`command/linux.ghul` are an example. To have colors, set the editor's `palette` before you call `run`. To have errors and
+warnings, set its `analyzer`: `command/analyzer.ghul` is one that starts the compiler.
 
 ## running the tests
 

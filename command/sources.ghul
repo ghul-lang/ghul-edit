@@ -1,0 +1,51 @@
+use default
+
+/// Finds the source files of a project.
+class SOURCES is
+    init() is si
+
+    /// The files that a project's patterns match, with what is in them. A file that can't be read is left out.
+    ///
+    /// - folder: the project's folder
+    /// - patterns: paths from there, in which `*` is any name or part of one, and `**` any number of folders
+    of(folder: string, patterns: Iterable[string]) -> (path: string, source: string)[] static is
+        let paths = SET[string]()
+
+        for pattern in patterns do
+            _find(folder, pattern.split('/'), paths)
+        od
+
+        let result = LIST[(path: string, source: string)]()
+
+        for path in paths do
+            try
+                result.add((path = path, source = IO.File.read_all_text(path)))
+            catch e: Ghul.Exception
+            yrt
+        od
+
+        return result
+    si
+
+    _find(folder: string, parts: string[], found: SET[string]) static is
+        if !IO.Directory.exists(folder) then
+            return
+        fi
+
+        case parts
+        when [] then
+        when [name] then found.union_with(IO.Directory.get_files(folder, name))
+        when ["**", ..rest] then
+            _find(folder, rest, found)
+
+            for f in IO.Directory.get_directories(folder) do
+                _find(f, parts, found)
+            od
+        when ["..", ..rest] then _find(IO.Path.get_directory_name(folder) ?? folder, rest, found)
+        when [name, ..rest] then
+            for f in IO.Directory.get_directories(folder, name) do
+                _find(f, rest, found)
+            od
+        esac
+    si
+si

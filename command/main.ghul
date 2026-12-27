@@ -44,7 +44,15 @@ entry(args: string[]) -> int is
         let editor = Editing.EDITOR(document, keys, system, text => (IO.Std.out.write(text); IO.Std.out.flush()))
 
         editor.palette = palette()
-        editor.run()
+
+        if Editing.COLORING.can_color(args[0]) then
+            let compiler = use COMPILER(IO.Path.get_full_path(args[0]))
+
+            editor.analyzer = compiler
+            editor.run()
+        else
+            editor.run()
+        fi
 
         return 0
     catch e: Editing.DocumentException

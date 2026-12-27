@@ -2,7 +2,7 @@ use default
 
 // The rows of a file with ghūl source.
 colored(content: string, parts: LIST[IO.Key?][]) -> string[] is
-    let session = SESSION(content, all(parts), ".ghul")
+    let session = SESSION(content, all(parts), ".ghul", null)
 
     session.saved()
 
@@ -20,7 +20,7 @@ si
 
 @test()
 another_kind_of_file_is_plain() is
-    let session = SESSION("let x = 1", LIST[IO.Key?](), ".txt")
+    let session = SESSION("let x = 1", LIST[IO.Key?](), ".txt", null)
 
     session.saved()
 

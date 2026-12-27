@@ -4,6 +4,7 @@ namespace Editing.Drawing is
 
     REVERSE: string => "\u001B[7m"
     PLAIN: string => "\u001B[m"
+    UNDERLINE: string => "\u001B[4m"
 
     // The character at `index` with its marks, as it is written.
     _shown(line: string, index: int, next: int) -> string is
@@ -86,18 +87,18 @@ namespace Editing.Drawing is
 
     /// The rows for the part of a text that a view shows. Rows after the end of the text have `~`.
     ///
-    /// - coloring: finds the colors of the lines, or null if they don't have any
-    rows(view: VIEW, columns: int, count: int, coloring: COLORING?) -> string{} is
+    /// - colors: gives the parts of a line that have a color, in order
+    rows(view: VIEW, columns: int, count: int, colors: (int) -> COLORED[]) -> string{} is
         for line in view.top..view.top + count do
             if line >= view.text.count then
                 yield "~"
                 continue
             fi
 
-            let colors = if coloring? then coloring[line] else [] fi
+            let parts = colors(line)
 
             if !view.is_selected \/ line < view.from.line \/ line > view.to.line then
-                yield row(view.text[line], view.left, columns, 0, 0, colors)
+                yield row(view.text[line], view.left, columns, 0, 0, parts)
             else
                 let length = view.text[line].length
 
@@ -107,9 +108,31 @@ namespace Editing.Drawing is
                     columns,
                     if line == view.from.line then view.from.column else 0 fi,
                     if line == view.to.line then view.to.column else length + 1 fi,
-                    colors)
+                    parts)
             fi
         od
+    si
+
+    /// Puts marks over the colors of a line.
+    ///
+    /// - colors: the parts that have a color, in order
+    /// - marks: the parts that get another one
+    over(colors: COLORED[], marks: COLORED[]) -> COLORED[] is
+        let result mut = colors
+
+        for mark in marks do
+            result = result
+                |> flat_map(c => [
+                    COLORED(c.start, min(c.end, mark.start), c.code),
+                    COLORED(max(c.start, mark.end), c.end, c.code)
+                ])
+                |> filter(c => c.end > c.start)
+                |> cat([mark])
+                |> sort((a, b) => a.start - b.start)
+                |> ARRAY()
+        od
+
+        return result
     si
 
     /// The end of a text that fits in a number of columns.
@@ -123,11 +146,13 @@ namespace Editing.Drawing is
         return text.substring(start)
     si
 
-    /// The status row: one text at the left and one at the right, which is left out if there isn't room.
+    /// The status row: one text at the left and one at the right. If there isn't room for both, the left
+    /// one is cut, or the right one is left out if it takes more than half of the row.
     status(left: string, right: string, columns: int) -> string is
-        let start = left.substring(0, Line.index_at(left, columns))
+        let end = if right.length <= columns / 2 then right else "" fi
+        let room = if end.length > 0 then columns - end.length - 2 else columns fi
+        let start = left.substring(0, Line.index_at(left, room))
         let used = Line.column_of(start, start.length)
-        let end = if used + 2 + right.length <= columns then right else "" fi
 
         return "{REVERSE}{row(start, 0, columns, 0, 0, [])}{"".pad_right(columns - used - end.length)}{end}{PLAIN}"
     si

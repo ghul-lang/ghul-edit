@@ -159,7 +159,7 @@ class PLACE: Editing.System is
 si
 
 // What an editor did with a file and some keys.
-class SESSION(content: string?, keys: LIST[Key?], extension: string) is
+class SESSION(content: string?, keys: LIST[Key?], extension: string, analyzer: Editing.Analyzer?) is
     path: string
     terminal: TERMINAL
     editor: Editing.EDITOR
@@ -175,6 +175,11 @@ class SESSION(content: string?, keys: LIST[Key?], extension: string) is
         fi
 
         place = PLACE()
+
+        if analyzer? then
+            place.columns = 80
+        fi
+
         terminal = TERMINAL(place.columns, place.rows)
         editor = Editing.EDITOR(
             Editing.DOCUMENT(path, place),
@@ -183,6 +188,7 @@ class SESSION(content: string?, keys: LIST[Key?], extension: string) is
             text => terminal.write(text))
 
         editor.palette = Ghul.Cli.Repl.PALETTE.dark(Ghul.Cli.Repl.ColourDepth.SIXTEEN)
+        editor.analyzer = analyzer
         editor.run()
 
         assert !terminal.is_wrong else "the terminal was given something wrong"
