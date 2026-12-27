@@ -29,7 +29,7 @@ class CHECKER: Editing.Analyzer is
         case ANALYSIS_MESSAGES.kind_of(request)
         when "complete" then
             _replies.add(
-                "{{\"kind\":\"completion\",\"items\":[{{\"name\":\"count\",\"description\":\"count: int\"}},"
+                "{{\"kind\":\"completion\",\"items\":[{{\"name\":\"_own\",\"description\":\"_own: int\"}},{{\"name\":\"=~\",\"description\":\"=~(int)\"}},{{\"name\":\"count\",\"description\":\"count: int\"}},"
                 "{{\"name\":\"add\",\"description\":\"add(int)\"}},{{\"name\":\"add\",\"description\":\"add(string)\"}},"
                 "{{\"name\":\"contains\",\"description\":\"contains(int)\"}}]}}")
             return
@@ -247,6 +247,11 @@ si
 @test()
 a_dot_that_arrives_with_other_keys_shows_the_names() is
     assert completed("", [pasted("abc."), pause(), pressed([plain(IO.KeyCode.TAB)])]) =~ "abc.add"
+si
+
+@test()
+private_names_come_last_and_operators_are_left_out() is
+    assert completed("", [typed("x."), pause(), pressed([plain(IO.KeyCode.DOWN), plain(IO.KeyCode.DOWN), plain(IO.KeyCode.DOWN), plain(IO.KeyCode.ENTER)])]) =~ "x._own"
 si
 
 @test()
