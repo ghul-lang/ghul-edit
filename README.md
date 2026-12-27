@@ -74,8 +74,8 @@ Ctrl-K and then L.
 
 If there is a `ghul-project.json` in the file's directory, or in one above it, the compiler checks the file with the rest
 of that project. If not, it checks the file with the other `.ghul` files in the same directory and in those below it. If
-the file has fewer errors without them, they are programs of their own, and the editor leaves them out. In a large
-project, the first check can take many seconds. You can go on editing until it finishes.
+the file has fewer errors when it's checked without those other files, the editor leaves them out. In a large project, the
+first check can take many seconds. You can go on editing until it finishes.
 
 When you type a `.`, or press Ctrl-Space, the editor lists the names that you can write there. Go on typing to shorten the
 list. To choose a name, use the arrows, then press Enter or Tab. Escape closes the list.
