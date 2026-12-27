@@ -1,5 +1,8 @@
 namespace Editing is
     use default
+    use Ghul.Repl.ANALYSIS_COMPLETION
+    use Ghul.Repl.ANALYSIS_MESSAGES
+    use Ghul.Repl.COMPLETION_QUERY
 
     // What is being asked in the last row.
     enum Question is
@@ -19,6 +22,9 @@ namespace Editing is
         // How long to wait for a key before the size is read again.
         WAIT: int static => 250
 
+        // How long to wait for a key at a time while the analyzer is to reply.
+        REPLY_WAIT: int static => 10
+
         // A key that comes this soon after Enter was pasted, not typed.
         PASTE_WAIT: int static => 15
 
@@ -29,6 +35,30 @@ namespace Editing is
 
         /// The cursor, the selection and what is shown.
         view: VIEW
+
+        /// The colors for ghūl source, or null for none. Set it before `run`.
+        palette: Ghul.Cli.Repl.PALETTE? public
+
+        /// The compiler's analyzer, or null if there isn't one. Set it before `run`.
+        analyzer: Analyzer? public
+
+        _coloring: COLORING?
+        _analysis: ANALYSIS?
+
+        // The list that is open.
+        _list: CHOICES?
+
+        // The names that can complete the word that starts at a place.
+        _names: CHOICES?
+        _names_start: Position
+
+        // What is shown about the name at the cursor.
+        _about: LIST[string]?
+
+        // The call that the cursor is in, and the cursor and the text when it was asked about.
+        _call: (text: string, from: int, to: int)?
+        _call_place: Position
+        _call_version: int
 
         // The question that is open, and what was typed for it.
         _question: Question?
@@ -53,9 +83,10 @@ namespace Editing is
             _screen = SCREEN(write)
             view = VIEW(document.text)
             _typed = ""
+            _call_version = -1
             _wanted = ""
             _copied = ""
-            _message = if document.is_new then "new file" else "Ctrl-S saves, Ctrl-Q quits" fi
+            _message = if document.is_new then "new file" else "Ctrl-S saves, Ctrl-Q quits, Ctrl-K has more" fi
 
             // A file that is indented with tabs, such as a makefile, gets more of them.
             _tab = if 0..document.text.count |> any(i => document.text[i].starts_with('\t')) then "\t" else "    " fi
@@ -63,6 +94,12 @@ namespace Editing is
 
         /// Runs until the user quits or the input ends.
         run() is
+            _coloring = if let colors = palette /\ COLORING.can_color(_document.path) then COLORING(view.text, colors) else null fi
+            _analysis = if let a = analyzer /\ COLORING.can_color(_document.path) then
+                ANALYSIS(a, IO.Path.get_full_path(_document.path), view.text)
+            else
+                null
+            fi
             _measure()
             _screen.open()
 
@@ -70,7 +107,7 @@ namespace Editing is
                 _draw()
 
                 while !_is_done do
-                    if let key = _read(WAIT) then
+                    if let key = _wait() then
                         _press(key)
 
                         // Whatever is already waiting comes before the screen, so a paste is drawn once.
@@ -98,6 +135,46 @@ namespace Editing is
             yrt
         si
 
+        // Waits for a key, and gives null if there is something else to show or the size should be read.
+        _wait() -> IO.Key? is
+            let left mut = WAIT
+
+            _ask_call()
+
+            while left > 0 do
+                if _update_analysis() then
+                    return null
+                fi
+
+                let time = if _analysis? /\ _analysis.is_waiting then REPLY_WAIT else left fi
+
+                if let key = _read(time) then
+                    return key
+                elif _keys.is_waiting then
+                    return null
+                fi
+
+                left = left - time
+            od
+
+            return null
+        si
+
+        // Gives whether there is something new to show.
+        _update_analysis() -> bool is
+            let analysis = _analysis
+
+            if !analysis? \/ !analysis.update() then
+                return false
+            fi
+
+            if analysis.has_failed then
+                _message = analyzer?.failure ?? ""
+            fi
+
+            return true
+        si
+
         _read(wait_ms: int) -> IO.Key? is
             if let held = _held then
                 _held = null
@@ -116,8 +193,17 @@ namespace Editing is
         _press(key: IO.Key) is
             _message = ""
 
+            let is_escape = key.code == IO.KeyCode.ESCAPE /\ _about?
+
+            _about = null
+
             try
-                if _question? then
+                if is_escape then
+                    // It only closes what was shown.
+                elif _names? /\ _choose_name(key) then
+                elif let list = _list then
+                    _choose(list, key)
+                elif _question? then
                     _answer(key)
                 elif let text = _text_of(key) then
                     _type(text)
@@ -128,6 +214,8 @@ namespace Editing is
                 _message = e.message
                 _is_quitting = false
             yrt
+
+            _filter_names()
         si
 
         // The text that a key types, or null if it doesn't type any or only half a character.
@@ -186,6 +274,10 @@ namespace Editing is
             fi
 
             view.insert(all, if all.length > 2 \/ all.contains('\n') then ChangeKind.OTHER else ChangeKind.TYPING fi)
+
+            if all.ends_with(".") /\ !all.contains('\n') /\ _can_have_member() then
+                _complete()
+            fi
         si
 
         _type_one(text: string) is
@@ -199,6 +291,10 @@ namespace Editing is
                 view.insert("\n{spaces}", ChangeKind.OTHER)
             else
                 view.insert(text, ChangeKind.TYPING)
+
+                if text =~ "." /\ _can_have_member() then
+                    _complete()
+                fi
             fi
         si
 
@@ -232,7 +328,9 @@ namespace Editing is
                 fi
             when IO.KeyCode.BACKSPACE then view.erase(view.before(false))
             when IO.KeyCode.DELETE then view.erase(view.after(key.control))
+            when IO.KeyCode.F1 then _describe()
             when IO.KeyCode.F3 then _find_next(key.shift)
+            when IO.KeyCode.F8 then _next_problem(key.shift)
             when IO.KeyCode.CHARACTER then
                 if key.control /\ !key.alt then
                     _control(key.character)
@@ -244,11 +342,15 @@ namespace Editing is
         _control(character: char) is
             case character
             when 'a' then view.select(Position(0, 0), view.text.end)
+            when ' ' then _complete()
             when 'c' then _copy()
+            when 'e' then _describe()
             when 'f' then
                 _start = view.from
                 _ask(Question.FIND, if view.is_selected /\ view.from.line == view.to.line then view.selected else "" fi)
             when 'g' then _ask(Question.LINE, "")
+            when 'k' then _list = _actions()
+            when 'p' then _next_problem(false)
             when 'q' then
                 if view.text.is_changed then
                     _ask(Question.SAVE_BEFORE_QUIT, "")
@@ -269,6 +371,255 @@ namespace Editing is
             when 'z' then _changed(view.text.undo(), "there isn't a change to undo")
             else
             esac
+        si
+
+        // The list of what the editor can do beside the common keys.
+        _actions() -> CHOICES => CHOICES("Choose a letter", [
+            CHOICE('c', "Complete the name", "Ctrl-Space", () => _complete()),
+            CHOICE('e', "Describe the name", "Ctrl-E, F1", () => _describe()),
+            CHOICE('p', "Next problem", "Ctrl-P, F8", () => _next_problem(false)),
+            CHOICE('o', "Previous problem", "Shift-F8", () => _next_problem(true)),
+            CHOICE('l', "List of problems", "", () => _list_problems()),
+            CHOICE('g', "Find next", "F3", () => _find_next(false)),
+            CHOICE('v', "Find previous", "Shift-F3", () => _find_next(true)),
+            CHOICE('y', "Delete the next word", "Ctrl-Delete", () => view.erase(view.after(true)))
+        ], false)
+
+        // The analysis if it has found problems. If not, there is a message that says why.
+        _with_problems() -> ANALYSIS? is
+            let analysis = _analysis
+
+            if analysis? /\ analysis.problems.count > 0 then
+                return analysis
+            fi
+
+            _message =
+                if !analysis? then "the compiler doesn't check this file"
+                elif analysis.has_failed then analyzer?.failure ?? ""
+                elif !analysis.is_ready then "the compiler hasn't replied yet"
+                else "there aren't any problems" fi
+
+            return null
+        si
+
+        _next_problem(is_backwards: bool) is
+            if let analysis = _with_problems(), problem = analysis.next(view.cursor, is_backwards) then
+                view.move(analysis.place(problem), false)
+            fi
+        si
+
+        _list_problems() is
+            if let analysis = _with_problems() then
+                _list = CHOICES("Problems", [
+                    CHOICE(null, "{p.start_line}: {p.message}", "", () => view.move(analysis.place(p), false))
+                    for p in analysis.problems
+                ], false)
+            fi
+        si
+
+        // Whether a `.` that was just typed can have a member after it, which one after a number can't.
+        _can_have_member() -> bool is
+            let line = view.text[view.cursor.line]
+            let before = COMPLETION_QUERY.prefix(line, view.cursor.column - 1)
+
+            return !(before.length > 0 /\ before[0].is_digit) /\ !line.substring(0, view.cursor.column).ends_with("..")
+        si
+
+        // The analysis if it can be asked. If not, there is a message that says why.
+        _to_ask() -> ANALYSIS? is
+            if let analysis = _analysis /\ !analysis.has_failed then
+                if !analysis.is_ready then
+                    _message = "the compiler is starting"
+                fi
+
+                return analysis
+            fi
+
+            _message = analyzer?.failure ?? "the compiler doesn't check this file"
+
+            return null
+        si
+
+        // Asks for the names that the word at the cursor can be. The word starts at the same place while more of it is typed.
+        _complete() is
+            if let analysis = _to_ask() then
+                let cursor = view.cursor
+                let line = view.text[cursor.line]
+                let start = Position(cursor.line, cursor.column - COMPLETION_QUERY.prefix(line, cursor.column).length)
+                let is_member = start.column > 0 /\ line[start.column - 1] == '.'
+
+                analysis.ask(QUERY(
+                    ANALYSIS_MESSAGES.complete(analysis.path, start.line + 1, start.column + 1, is_member),
+                    reply => _show_names(start, ANALYSIS_MESSAGES.names(reply))))
+            fi
+        si
+
+        _show_names(start: Position, names: LIST[ANALYSIS_COMPLETION]) is
+            _message = ""
+
+            let seen = SET[string]()
+            let choices = names
+                |> filter(n => seen.add(n.name))
+                |> sort((a, b) => string.compare_ordinal(a.name, b.name))
+                |> map(n => CHOICE(null, n.name, n.description, () => _insert_name(n.name)))
+                |> LIST()
+
+            _names_start = start
+            _names = CHOICES("", choices, true)
+
+            if !_filter_names() then
+                _message = "there isn't a name for this"
+            fi
+        si
+
+        // Leaves the names that start with what is typed. The list closes if there aren't any, or the cursor has left the word.
+        _filter_names() -> bool is
+            if let names = _names then
+                let cursor = view.cursor
+                let start = _names_start
+
+                if cursor.line == start.line /\ cursor.column >= start.column /\ !view.is_selected then
+                    let typed = view.text.read(start, cursor)
+
+                    if COMPLETION_QUERY.prefix(typed, typed.length) =~ typed then
+                        if names.typed !~ typed then
+                            names.look_for(typed)
+                        fi
+
+                        if names.shown.count > 0 then
+                            return true
+                        fi
+                    fi
+                fi
+            fi
+
+            _names = null
+
+            return false
+        si
+
+        _insert_name(name: string) is
+            view.select(_names_start, view.cursor)
+            view.insert(name, ChangeKind.OTHER)
+        si
+
+        // A key while names are shown. Gives whether it was for them.
+        _choose_name(key: IO.Key) -> bool is
+            let names = _names!
+            let page = max(1, _name_rows - 1)
+
+            case key.code
+            when IO.KeyCode.ESCAPE then _names = null
+            when IO.KeyCode.UP then names.move(-1)
+            when IO.KeyCode.DOWN then names.move(1)
+            when IO.KeyCode.PAGE_UP then names.move(-page)
+            when IO.KeyCode.PAGE_DOWN then names.move(page)
+            when IO.KeyCode.ENTER, IO.KeyCode.TAB then
+                _names = null
+                names.choice?.run()
+            else
+                return false
+            esac
+
+            return true
+        si
+
+        // Asks what the name at the cursor is.
+        _describe() is
+            if let analysis = _to_ask() then
+                let place = view.cursor
+                let version = view.text.version
+
+                analysis.ask(QUERY(
+                    ANALYSIS_MESSAGES.hover(analysis.path, place.line + 1, place.column + 1),
+                    reply is
+                        if view.cursor =~ place /\ view.text.version == version then
+                            _show_about(analysis, reply)
+                        fi
+                    si))
+            fi
+        si
+
+        _show_about(analysis: ANALYSIS, reply: string) is
+            let parts = LIST[string]()
+
+            if let problem = analysis.at(view.cursor.line) then
+                parts.add(problem.message)
+            fi
+
+            if let about = ANALYSIS_MESSAGES.described(reply) then
+                parts.add(about.signature)
+
+                if let text = about.documentation /\ text.trim().length > 0 then
+                    parts.add(text.trim())
+                fi
+            fi
+
+            if parts.count > 0 then
+                _message = ""
+                _about = parts
+            else
+                _message = "there isn't a name here"
+            fi
+        si
+
+        // Asks about the call that the cursor is in, if that can be another one than was asked about last.
+        _ask_call() is
+            let analysis = _analysis
+
+            if !analysis? \/ analysis.has_query \/ (_call_version == view.text.version /\ _call_place =~ view.cursor) then
+                return
+            fi
+
+            _call_version = view.text.version
+            _call_place = view.cursor
+
+            let name = Call.name_at(view.text, view.cursor)
+
+            if !name? then
+                _call = null
+                return
+            fi
+
+            analysis.ask(QUERY(
+                ANALYSIS_MESSAGES.call(analysis.path, view.cursor.line + 1, view.cursor.column + 1),
+                reply is
+                    _call = if let call = ANALYSIS_MESSAGES.called(reply) then Call.shown(call, name) else null fi
+                si))
+        si
+
+        // A key while a list is open.
+        _choose(list: CHOICES, key: IO.Key) is
+            let page = max(1, _list_rows)
+
+            case key.code
+            when IO.KeyCode.ESCAPE then _list = null
+            when IO.KeyCode.UP then list.move(-1)
+            when IO.KeyCode.DOWN then list.move(1)
+            when IO.KeyCode.PAGE_UP then list.move(-page)
+            when IO.KeyCode.PAGE_DOWN then list.move(page)
+            when IO.KeyCode.HOME then list.move(-list.shown.count)
+            when IO.KeyCode.END then list.move(list.shown.count)
+            when IO.KeyCode.ENTER, IO.KeyCode.TAB then _run(list.choice)
+            when IO.KeyCode.BACKSPACE then
+                list.look_for(list.typed.substring(0, Line.previous(list.typed, list.typed.length)))
+            when IO.KeyCode.CHARACTER then
+                if key.control /\ key.character == 'k' then
+                    _list = null
+                elif list.has_letters then
+                    _run(list.by_letter(key.character))
+                elif let text = _text_of(key) then
+                    list.look_for("{list.typed}{text}")
+                fi
+            else
+            esac
+        si
+
+        _run(choice: CHOICE?) is
+            if choice? then
+                _list = null
+                choice.run()
+            fi
         si
 
         _copy() is
@@ -405,18 +756,71 @@ namespace Editing is
             fi
         si
 
-        // The rows for the text. The last row of the screen is the status line.
-        _rows: int => _screen.rows - 1
+        // The rows for the text. A list can be under it, and the last row of the screen is the status line.
+        _rows: int => _screen.rows - 1 - _list_rows
+
+        // The rows for the list that is open, which leaves at least half of the screen for the text.
+        _list_rows: int => if let list = _list then min(list.shown.count, _screen.rows / 2) else 0 fi
+
+        // How many names are shown at a time.
+        _name_rows: int => min(10, BOX.room(view.cursor.line - view.top, _rows))
+
+        // What is shown over the text, or null.
+        _box() -> BOX? is
+            let row = view.cursor.line - view.top
+
+            if let names = _names then
+                let start = Line.column_of(view.text[_names_start.line], _names_start.column)
+
+                // The space before each name is in the column before the word.
+                return BOX(row, start - view.left - 1, names.rows(_name_rows) |> list(), _screen.columns, _rows)
+            elif let about = _about then
+                let width = min(_screen.columns, 80) - 2
+                let lines = about |> flat_map(part => Drawing.wrap(part, width)) |> map(l => (text = " {l}", is_selected = false))
+                let start = Line.column_of(view.text[view.cursor.line], view.cursor.column)
+
+                return BOX(row, start - view.left, lines |> list(), _screen.columns, _rows)
+            fi
+
+            return null
+        si
+
+        // The parts of a line that have a color.
+        _colors(line: int) -> COLORED[] is
+            let colors = if let c = _coloring then c[line] else [] fi
+
+            return if let a = _analysis then Drawing.over(colors, a.marks(line, is_error => _mark(is_error))) else colors fi
+        si
+
+        // How a problem is shown, over the color of the text.
+        _mark(is_error: bool) -> string => "{Drawing.UNDERLINE}{palette?.problem_code(is_error) ?? ""}"
+
+        _problem_at(line: int) -> string =>
+            if let analysis = _analysis, problem = analysis.at(line) then problem.message else "" fi
+
+        // What the row at the bottom says at its right end.
+        _summary(line: int, column: int) -> string is
+            let count = if let a = _analysis then a.problems.count else 0 fi
+            let problems = if count == 0 then "" elif count == 1 then "1 problem  " else "{count} problems  " fi
+
+            return "{problems}{line + 1}:{column + 1}"
+        si
 
         _draw() is
             view.scroll(_screen.columns, _rows)
 
-            let result = LIST(Drawing.rows(view, _screen.columns, _rows))
+            let result = LIST(Drawing.rows(view, _screen.columns, _rows, line => _colors(line), _box()))
 
             // The last column of the last row is left alone, because some terminals scroll after it.
             let columns = _screen.columns - 1
 
-            if let question = _question then
+            if let list = _list then
+                let left = "{list.title}: {list.typed}"
+
+                result.add_range(list.rows(_list_rows) |> map(r => Drawing.choice(r.text, r.is_selected, _screen.columns)))
+                result.add(Drawing.status(left, "Escape closes the list", columns))
+                _screen.show(result, _screen.rows - 1, min(Line.column_of(left, left.length), columns - 1))
+            elif let question = _question then
                 let label = _label(question)
                 let end = Drawing.end_of(_typed, max(0, columns - label.length - _message.length - 4))
                 let left = "{label}{end}"
@@ -427,9 +831,18 @@ namespace Editing is
                 let cursor = view.cursor
                 let column = Line.column_of(view.text[cursor.line], cursor.column)
                 let name = "{_document.name}{if view.text.is_changed then " *" else "" fi}"
-                let left = if _message.length > 0 then "{name}  {_message}" else name fi
+                let summary = _summary(cursor.line, column)
 
-                result.add(Drawing.status(left, "{cursor.line + 1}:{column + 1}", columns))
+                if let call = _call /\ _message.length == 0 then
+                    let start = name.length + 2
+
+                    result.add(Drawing.status("{name}  {call.text}", summary, columns, start + call.from, start + call.to))
+                else
+                    let message = if _message.length > 0 then _message else _problem_at(cursor.line) fi
+
+                    result.add(Drawing.status(if message.length > 0 then "{name}  {message}" else name fi, summary, columns))
+                fi
+
                 _screen.show(result, cursor.line - view.top, column - view.left)
             fi
         si

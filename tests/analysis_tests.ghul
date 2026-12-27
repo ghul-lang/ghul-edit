@@ -1,0 +1,242 @@
+use default
+use Ghul.Repl.ANALYSIS_MESSAGES
+
+// An analyzer that reports each `bad` in the text as an error, and each `odd` as a warning. Every place can be completed with the
+// same names, and is in the second argument of the same function.
+class CHECKER: Editing.Analyzer is
+    requests: LIST[string]
+    _replies: LIST[string]
+
+    is_ready: bool => true
+    failure: string? public
+    described: string public
+    others: (path: string, source: string)[] => [(path = "/other.ghul", source = "")]
+
+    init() is
+        requests = LIST[string]()
+        _replies = LIST[string]()
+        described = "x: int"
+    si
+
+    send(request: string) is
+        requests.add(request)
+
+        case ANALYSIS_MESSAGES.kind_of(request)
+        when "complete" then
+            _replies.add(
+                "{{\"kind\":\"completion\",\"items\":[{{\"name\":\"count\",\"description\":\"count: int\"}},"
+                "{{\"name\":\"add\",\"description\":\"add(int)\"}},{{\"name\":\"add\",\"description\":\"add(string)\"}},"
+                "{{\"name\":\"contains\",\"description\":\"contains(int)\"}}]}}")
+            return
+        when "hover" then
+            _replies.add("{{\"kind\":\"hover\",\"signature\":\"{described}\",\"doc\":\"What it does.\"}}")
+            return
+        when "signature" then
+            _replies.add(
+                "{{\"kind\":\"signature\",\"best_signature_index\":0,\"current_parameter_index\":1,\"signatures\":["
+                "{{\"label\":\"f(a: int, b: int)\",\"parameters\":[\"a: int\",\"b: int\"]}}]}}")
+            return
+        else
+        esac
+
+        let files = Json.as_array(Json.get(Json.parse(request), "files")!)!
+        let file = files[files.count - 1]
+        let path = Json.as_string(Json.get(file, "path")!)!
+        let lines = Json.as_string(Json.get(file, "source")!)!.split('\n')
+
+        let found = [
+            "{{\"path\":\"{path}\",\"start_line\":{i + 1},\"start_column\":{line.index_of(word) + 1},\"end_line\":{i + 1},"
+            "\"end_column\":{line.index_of(word) + 4},\"severity\":{if word =~ "bad" then 1 else 2 fi},\"message\":\"this is {word}\"}}"
+            for (i, line) in lines |> index()
+            for word in ["bad", "odd"]
+            if line.contains(word)
+        ]
+
+        _replies.add("{{\"kind\":\"diagnostics\",\"diagnostics\":[{found |> join(",")}],\"checked_paths\":[\"{path}\"],\"compile_needed\":false}}")
+    si
+
+    take() -> string? is
+        if _replies.count == 0 then
+            return null
+        fi
+
+        let result = _replies[0]
+
+        _replies.remove_at(0)
+
+        return result
+    si
+si
+
+checked(content: string, checker: CHECKER, parts: LIST[IO.Key?][]) -> SESSION is
+    let session = SESSION(content, all(([pause()] ++ parts) |> list()), ".ghul", checker)
+
+    session.saved()
+
+    return session
+si
+
+// Time for a reply to come.
+pause() -> LIST[IO.Key?] => repeat[IO.Key?](null, 2) |> LIST()
+
+@test()
+problems_are_marked_and_counted() is
+    let session = checked("x\nbad odd", CHECKER(), [])
+
+    assert session.status.ends_with("2 problems  1:1")
+    assert session.terminal.colored(1).contains("bad<> ")
+si
+
+@test()
+the_message_is_shown_on_the_line() is
+    let session = checked("bad", CHECKER(), [pressed([plain(IO.KeyCode.RIGHT)])])
+
+    assert session.status.contains("this is bad")
+    assert session.status.contains("1 problem ")
+si
+
+@test()
+the_newest_text_is_checked() is
+    let checker = CHECKER()
+    let session = checked("bad", checker, [typed("x"), pressed([plain(IO.KeyCode.DELETE)]), pause()])
+
+    assert session.status.ends_with("1:2") /\ !session.status.contains("problem")
+    assert checker.requests[0].contains("/other.ghul")
+    assert !(checker.requests |> skip(1) |> any(r => r.contains("/other.ghul")))
+    assert checker.requests[checker.requests.count - 1].contains("\"xad\"")
+si
+
+@test()
+next_and_previous_problem_go_round() is
+    let content = "x\nbad\n odd"
+
+    assert checked(content, CHECKER(), [pressed([control('p')])]).status.ends_with("2:1")
+    assert checked(content, CHECKER(), [pressed([plain(IO.KeyCode.F8), plain(IO.KeyCode.F8)])]).status.ends_with("3:2")
+    assert checked(content, CHECKER(), [pressed([control('p'), control('p'), control('p')])]).status.ends_with("2:1")
+    assert checked(content, CHECKER(), [pressed([shift(IO.KeyCode.F8)])]).status.ends_with("3:2")
+    assert checked("x", CHECKER(), [pressed([control('p')])]).status.contains("there aren't any")
+si
+
+@test()
+a_letter_chooses_from_the_list_of_actions() is
+    let open = checked("x\nbad", CHECKER(), [pressed([control('k')])])
+
+    assert open.shown |> any(row => row.contains("C  Complete the name"))
+    assert open.status.starts_with("Choose a letter")
+    assert checked("x\nbad", CHECKER(), [pressed([control('k'), key_for('p')])]).status.ends_with("2:1")
+    assert checked("x\nbad", CHECKER(), [pressed([control('k'), plain(IO.KeyCode.DOWN), plain(IO.KeyCode.DOWN), plain(IO.KeyCode.ENTER)])]).status.ends_with("2:1")
+    assert checked("x\nbad", CHECKER(), [pressed([control('k'), plain(IO.KeyCode.ESCAPE)])]).status.ends_with("1:1")
+si
+
+@test()
+the_list_of_problems_can_be_searched() is
+    let session = checked("bad\nx\n odd", CHECKER(), [pressed([control('k'), key_for('l'), key_for('o'), key_for('d'), plain(IO.KeyCode.ENTER)])])
+
+    assert session.status.ends_with("3:2")
+si
+
+@test()
+a_failure_is_shown_once_and_editing_goes_on() is
+    let checker = CHECKER()
+
+    checker.failure = "it stopped"
+
+    let session = checked("bad", checker, [])
+
+    assert session.status.contains("it stopped")
+    assert !checked("bad", checker, [typed("x")]).status.contains("it stopped")
+si
+
+@test()
+marks_go_over_colors() is
+    let part = (start: int, end: int, code: string) => Editing.COLORED(start, end, code)
+    let parts = Editing.Drawing.over([part(0, 6, "a"), part(8, 9, "b")], [part(2, 4, "m"), part(5, 8, "n")])
+
+    assert parts |> map(p => "{p.start}{p.code}{p.end}") |> join() =~ "0a2, 2m4, 4a5, 5n8, 8b9"
+si
+
+// The text after some keys, with a list of names that comes with a `.` after the first of them.
+completed(content: string, parts: LIST[IO.Key?][]) -> string =>
+    text_of(checked(content, CHECKER(), parts).editor.view.text)
+
+text_of(text: Editing.TEXT) -> string => text.read(Editing.Position(0, 0), text.end)
+
+@test()
+a_dot_shows_the_names_and_typing_leaves_some() is
+    let session = checked("", CHECKER(), [typed("x."), pause(), typed("c")])
+
+    assert session.terminal[1] =~ "~ contains  contains(int)"
+    assert session.terminal[2].starts_with("~[ count     count: int")
+    assert session.terminal[3] =~ "~"
+si
+
+@test()
+a_dot_that_arrives_with_other_keys_shows_the_names() is
+    assert completed("", [pressed([key_for('a'), key_for('b'), key_for('c'), key_for('.')]), pause(), pressed([plain(IO.KeyCode.TAB)])]) =~ "abc.add"
+si
+
+@test()
+enter_and_tab_put_a_name_in_and_other_keys_dont() is
+    assert completed("", [typed("x."), pause(), typed("c"), pressed([plain(IO.KeyCode.DOWN), plain(IO.KeyCode.ENTER)])]) =~ "x.count"
+    assert completed("", [typed("x."), pause(), pressed([plain(IO.KeyCode.TAB)])]) =~ "x.add"
+    assert completed("", [typed("x."), pause(), pressed([plain(IO.KeyCode.ESCAPE), plain(IO.KeyCode.ENTER)])]) =~ "x.\n"
+    assert completed("", [typed("x."), pause(), typed("cat "), pressed([plain(IO.KeyCode.ENTER)])]) =~ "x.cat \n"
+si
+
+@test()
+control_and_space_completes_a_word() is
+    let done = completed("co", [pressed([plain(IO.KeyCode.END), control(' ')]), pause(), pressed([plain(IO.KeyCode.ENTER)])])
+
+    assert done =~ "contains"
+si
+
+@test()
+a_dot_in_a_number_or_a_range_shows_nothing() is
+    assert completed("", [typed("1."), pause(), pressed([plain(IO.KeyCode.ENTER)])]) =~ "1.\n"
+    assert completed("", [typed("x.."), pause(), pressed([plain(IO.KeyCode.ENTER)])]) =~ "x..\n"
+si
+
+@test()
+a_description_is_shown_until_the_next_key() is
+    let session = checked("x\ny", CHECKER(), [pressed([control('e')]), pause()])
+
+    assert session.terminal[1] =~ "[ x: int        ]"
+    assert session.terminal[2] =~ "[ What it does. ]"
+    assert checked("x\ny", CHECKER(), [pressed([control('e')]), pause(), pressed([plain(IO.KeyCode.RIGHT)])]).terminal[1] =~ "y"
+si
+
+@test()
+the_arguments_of_a_call_are_shown_only_in_it() is
+    assert checked("f(1, 2)", CHECKER(), [pressed([plain(IO.KeyCode.END), plain(IO.KeyCode.LEFT)]), pause()]).status.contains("f(a: int, b: int)")
+    assert !checked("f(1, 2)", CHECKER(), [pressed([plain(IO.KeyCode.END)]), pause()]).status.contains("f(a: int")
+si
+
+@test()
+the_function_of_a_call_is_found() is
+    // The place is where the `|` is.
+    let name = (text: string) => (
+        let at = text.index_of('|')
+        let before = text.substring(0, at).split('\n')
+
+        Editing.Call.name_at(
+            Editing.TEXT(text.replace("|", "")),
+            Editing.Position(before.count - 1, before[before.count - 1].length)) ?? "-"
+    )
+
+    assert name("f(1, |") =~ "f"
+    assert name("f(g(1), [2, 3], |)") =~ "f"
+    assert name("f(g(|") =~ "g"
+    assert name("f(\n    1,\n    |") =~ "f"
+    assert name("f(\")\", |") =~ "f"
+    assert name("BOX[int](|") =~ "BOX"
+    assert name("f(1)|") =~ "-"
+    assert name("f([1, |") =~ "-"
+    assert name("if (|") =~ "-"
+si
+
+@test()
+long_text_is_split_at_spaces() is
+    assert Editing.Drawing.wrap("one two three\nfour", 8) |> join("|") =~ "one two|three|four"
+    assert Editing.Drawing.wrap("abcdefghij", 4) |> join("|") =~ "abcd|efgh|ij"
+    assert Editing.Drawing.wrap("abcd efgh", 4) |> join("|") =~ "abcd|efgh"
+si

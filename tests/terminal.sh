@@ -25,4 +25,14 @@ printf 'one\ntwo\none\n' | cmp - "$work/file" || fail "the file isn't what was t
 grep -q "ended with 0" "$work/screen" || fail "the editor didn't end well"
 if grep -qE -- "-(isig|icanon|echo)\b" "$work/screen"; then fail "the terminal wasn't put back"; fi
 
+# The compiler finds the mistake in a file without a project.
+printf 'use default\nwrite_line("{[1].cont}")\n[1]' > "$work/file.ghul"
+{
+    for i in $(seq 300); do if grep -q "1 problem" "$work/screen"; then break; fi; sleep 0.2; done
+    for keys in '\020' '\033[1;5F' '.' 'c' '\r' '\023' '\021'; do printf "$keys"; sleep 0.5; done
+} | script -qfec "stty rows 12 cols 90; '$edit' '$work/file.ghul'" "$work/screen" > /dev/null
+
+grep -q "member 'cont' not found" "$work/screen" || fail "the mistake wasn't shown"
+tail -n 1 "$work/file.ghul" | grep -qx '\[1\].count' || fail "the name wasn't completed"
+
 echo "passed: the editor in a real terminal"

@@ -1,7 +1,7 @@
 use default
 use IO.KeyCode
 
-run(content: string?, parts: LIST[IO.Key?][]) -> SESSION => SESSION(content, all(parts))
+run(content: string?, parts: LIST[IO.Key?][]) -> SESSION => SESSION(content, all(parts), "", null)
 
 save: LIST[IO.Key?] => pressed([control('s')])
 

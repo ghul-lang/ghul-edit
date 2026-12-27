@@ -1,0 +1,90 @@
+namespace Editing is
+    use default
+    use Ghul.Repl.ANALYSIS_CALL
+    use Ghul.Repl.Host.GHUL_LEXER
+    use Ghul.Repl.Host.TokenKind
+
+    /// Finds the call that a place is in the arguments of.
+    namespace Call is
+        // How many lines back a call can start.
+        _LINES: int => 20
+
+        /// The name of the function in the innermost call around a place, or null if there isn't one.
+        name_at(text: TEXT, place: Position) -> string? is
+            let depth mut = 0
+
+            for back in 0..min(_LINES, place.line + 1) do
+                let line = text[place.line - back]
+                let source = _without_strings(if back == 0 then line.substring(0, place.column) else line fi)
+                let i mut = source.length - 1
+
+                while i >= 0 do
+                    case source[i]
+                    when ')', ']' then depth = depth + 1
+                    when '(', '[' then
+                        if depth > 0 then
+                            depth = depth - 1
+                        else
+                            return if source[i] == '(' then _name_before(source, i) else null fi
+                        fi
+                    else
+                    esac
+
+                    i = i - 1
+                od
+            od
+
+            return null
+        si
+
+        /// What to show about a call: a declaration, and where the parameter is in it that the place is for.
+        ///
+        /// - name: the name of the function, from `name_at`
+        shown(call: ANALYSIS_CALL, name: string) -> (text: string, from: int, to: int)? is
+            let label = call.signatures[call.best]
+
+            // Outside a call, the compiler can tell about the program's own entry function.
+            if label.starts_with("entry(") /\ name !~ "entry" then
+                return null
+            fi
+
+            let more = if call.signatures.count > 1 then "  (and {call.signatures.count - 1} more)" else "" fi
+            let parameter = if call.current >= 0 /\ call.current < call.parameters.count then call.parameters[call.current] else "" fi
+            let start = if parameter.length > 0 then label.index_of(parameter, max(0, label.index_of('('))) else -1 fi
+
+            return (text = "{label}{more}", from = max(start, 0), to = if start < 0 then 0 else start + parameter.length fi)
+        si
+
+        // The same text with spaces in place of strings and comments.
+        _without_strings(line: string) -> string is
+            let result mut = line
+
+            for span in GHUL_LEXER.spans(line) do
+                if span.kind == TokenKind.STRING \/ span.kind == TokenKind.COMMENT then
+                    result = "{result.substring(0, span.start)}{"".pad_right(span.length)}{result.substring(span.start + span.length)}"
+                fi
+            od
+
+            return result
+        si
+
+        // The name that ends before an index, or null. The arguments of a type can be between.
+        _name_before(line: string, index: int) -> string? is
+            let end mut = index
+
+            if end > 0 /\ line[end - 1] == ']' then
+                end = max(0, line.substring(0, end).last_index_of('['))
+            fi
+
+            let start mut = end
+
+            while start > 0 /\ (line[start - 1].is_letter_or_digit \/ line[start - 1] == '_') do
+                start = start - 1
+            od
+
+            let name = line.substring(start, end - start)
+
+            return if name.length > 0 /\ !(["if", "in", "then", "else", "is", "return", "case", "when"] |> any(w => w =~ name)) then name else null fi
+        si
+    si
+si

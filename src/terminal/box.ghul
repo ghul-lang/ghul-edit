@@ -1,0 +1,35 @@
+namespace Editing is
+    use default
+
+    /// Rows that are shown over the text, under the cursor or above it.
+    class BOX is
+        /// The first row of the screen that it is in.
+        row: int
+
+        /// The first column.
+        column: int
+
+        /// How many columns it has.
+        width: int
+
+        /// Its rows, and whether each is shown as the selected one.
+        rows: (text: string, is_selected: bool)[]
+
+        /// - row: the row of the screen that it belongs to, which it leaves free
+        /// - column: the column that it starts in, if it fits there
+        /// - rows: what it shows. If there are too many, the last ones are left out
+        /// - columns: the width of the screen
+        /// - count: how many rows of the screen it can be in
+        init(row: int, column: int, rows: (text: string, is_selected: bool)[], columns: int, count: int) is
+            let is_under = rows.count < count - row \/ row <= count / 2
+
+            self.rows = rows |> take(if is_under then count - row - 1 else row fi) |> list()
+            self.row = if is_under then row + 1 else row - self.rows.count fi
+            width = min(columns, 1 + ((rows |> map(r => Line.column_of(r.text, r.text.length)) |> max()) ?? 0))
+            self.column = clamp(column, 0, columns - width)
+        si
+
+        /// How many rows a box can have there.
+        room(row: int, count: int) -> int static => max(count - row - 1, if row <= count / 2 then 0 else row fi)
+    si
+si

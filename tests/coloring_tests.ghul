@@ -1,0 +1,58 @@
+use default
+
+// The rows of a file with ghūl source.
+colored(content: string, parts: LIST[IO.Key?][]) -> string[] is
+    let session = SESSION(content, all(parts), ".ghul", null)
+
+    session.saved()
+
+    return [session.terminal.colored(i) for i in 0..5]
+si
+
+@test()
+the_words_of_the_source_have_colors() is
+    let rows = colored("let x = 12\nif x then \"a\" fi", [])
+
+    // The cursor and the plain text around them don't have one.
+    assert rows[0] =~ "<94>let<> <37>x<> = <37>12<>"
+    assert rows[1] =~ "<90>if<> <37>x<> <90>then<> <90>\"a\"<> <90>fi<>"
+si
+
+@test()
+another_kind_of_file_is_plain() is
+    let session = SESSION("let x = 1", LIST[IO.Key?](), ".txt", null)
+
+    session.saved()
+
+    assert session.terminal.colored(0) =~ "let x = 1"
+si
+
+@test()
+a_comment_goes_on_over_lines() is
+    let content = "a /* b\nc \"\n*/ d\ne // /*\nf"
+    let rows = colored(content, [])
+    let comment = rows[1].substring(0, rows[1].index_of('>') + 1)
+
+    assert rows[0].ends_with("{comment}/* b<>")
+    assert rows[1] =~ "{comment}c \"<>"
+    assert rows[2].starts_with("{comment}*/<> ")
+    assert !rows[4].contains(comment)
+si
+
+@test()
+typing_changes_the_colors_of_the_lines_after_it() is
+    let before = colored("\nlet\nlet", [])
+    let open = colored("\nlet\nlet", [typed("/*")])
+    let closed = colored("\nlet\nlet", [typed("/*"), typed("*/")])
+
+    assert before[2] =~ "<94>let<>"
+    assert open[1] =~ open[2] /\ open[2] !~ before[2]
+    assert closed[2] =~ before[2]
+si
+
+@test()
+what_is_selected_is_not_colored() is
+    let rows = colored("let x", [pressed([shift(IO.KeyCode.RIGHT)])])
+
+    assert rows[0] =~ "[l]<94>et<> <37>x<>"
+si

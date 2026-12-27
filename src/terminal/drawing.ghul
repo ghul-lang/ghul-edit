@@ -4,6 +4,7 @@ namespace Editing.Drawing is
 
     REVERSE: string => "\u001B[7m"
     PLAIN: string => "\u001B[m"
+    UNDERLINE: string => "\u001B[4m"
 
     // The character at `index` with its marks, as it is written.
     _shown(line: string, index: int, next: int) -> string is
@@ -26,23 +27,34 @@ namespace Editing.Drawing is
     /// - columns: how many are shown
     /// - from: the index in the line where the selection starts
     /// - to: the index where it ends, which is after the line's length if the line end is selected too
-    row(line: string, left: int, columns: int, from: int, to: int) -> string is
+    /// - colors: the parts of the line that have a color, in order
+    row(line: string, left: int, columns: int, from: int, to: int, colors: COLORED[]) -> string is
         let result = Text.StringBuilder()
         let right = left + columns
         let column mut = 0
         let index mut = 0
-        let is_reverse mut = false
+        let part mut = 0
+
+        // The escape sequence for what was last written, or an empty string if it was plain.
+        let style mut = ""
 
         while index < line.length /\ column < right do
             let next = Line.next(line, index)
             let end = column + Line.width(line, index, column)
 
             if end > left then
-                let is_selected = index >= from /\ index < to
+                while part < colors.count /\ colors[part].end <= index do
+                    part = part + 1
+                od
 
-                if is_selected != is_reverse then
-                    result.append(if is_selected then REVERSE else PLAIN fi)
-                    is_reverse = is_selected
+                let wanted =
+                    if index >= from /\ index < to then REVERSE
+                    elif part < colors.count /\ colors[part].start <= index then colors[part].code
+                    else "" fi
+
+                if wanted !~ style then
+                    result.append(if style.length > 0 then "{PLAIN}{wanted}" else wanted fi)
+                    style = wanted
                 fi
 
                 // A tab, or half of a wide character at the edge, is spaces.
@@ -58,15 +70,15 @@ namespace Editing.Drawing is
         od
 
         if index >= line.length /\ from <= line.length /\ to > line.length /\ column >= left /\ column < right then
-            if !is_reverse then
-                result.append(REVERSE)
-                is_reverse = true
+            if style !~ REVERSE then
+                result.append("{PLAIN}{REVERSE}")
+                style = REVERSE
             fi
 
             result.append(' ')
         fi
 
-        if is_reverse then
+        if style.length > 0 then
             result.append(PLAIN)
         fi
 
@@ -74,23 +86,90 @@ namespace Editing.Drawing is
     si
 
     /// The rows for the part of a text that a view shows. Rows after the end of the text have `~`.
-    rows(view: VIEW, columns: int, count: int) -> string{} is
-        for line in view.top..view.top + count do
-            if line >= view.text.count then
-                yield "~"
-            elif !view.is_selected \/ line < view.from.line \/ line > view.to.line then
-                yield row(view.text[line], view.left, columns, 0, 0)
-            else
-                let length = view.text[line].length
+    ///
+    /// - colors: gives the parts of a line that have a color, in order
+    /// - box: what is shown over the text, or null
+    rows(view: VIEW, columns: int, count: int, colors: (int) -> COLORED[], box: BOX?) -> string{} is
+        for i in 0..count do
+            let line = view.top + i
+            let parts = if line < view.text.count then colors(line) else [] fi
 
-                yield row(
-                    view.text[line],
-                    view.left,
-                    columns,
-                    if line == view.from.line then view.from.column else 0 fi,
-                    if line == view.to.line then view.to.column else length + 1 fi)
+            if box? /\ i >= box.row /\ i < box.row + box.rows.count then
+                let (text, is_selected) = box.rows[i - box.row]
+                let after = box.column + box.width
+                let start = _line(view, line, view.left, box.column, parts)
+                let gap = "".pad_right(box.column - clamp(_width(view, line) - view.left, 0, box.column))
+                let middle = "{if is_selected then PLAIN else REVERSE fi}{_fit(text, box.width)}{PLAIN}"
+
+                yield "{start}{gap}{middle}{_line(view, line, view.left + after, columns - after, parts)}"
+            else
+                yield _line(view, line, view.left, columns, parts)
             fi
         od
+    si
+
+    /// Text that is cut or filled to a number of columns.
+    _fit(text: string, columns: int) -> string is
+        let shown = row(text, 0, columns, 0, 0, [])
+
+        return "{shown}{"".pad_right(max(0, columns - Line.column_of(text, text.length)))}"
+    si
+
+    /// A row of a list, over the whole width of the screen.
+    choice(text: string, is_selected: bool, columns: int) -> string =>
+        if is_selected then "{REVERSE}{_fit(text, columns)}{PLAIN}" else _fit(text, columns) fi
+
+    // How many columns a line takes, with its line end if that is selected.
+    _width(view: VIEW, line: int) -> int is
+        if line >= view.text.count then
+            return 1
+        fi
+
+        let text = view.text[line]
+        let is_end_selected = view.is_selected /\ line >= view.from.line /\ line < view.to.line
+
+        return Line.column_of(text, text.length) + if is_end_selected then 1 else 0 fi
+    si
+
+    // Part of a line, with what is selected in it.
+    _line(view: VIEW, line: int, left: int, columns: int, colors: COLORED[]) -> string is
+        if line >= view.text.count then
+            return row("~", left, columns, 0, 0, [])
+        elif !view.is_selected \/ line < view.from.line \/ line > view.to.line then
+            return row(view.text[line], left, columns, 0, 0, colors)
+        fi
+
+        let length = view.text[line].length
+
+        return row(
+            view.text[line],
+            left,
+            columns,
+            if line == view.from.line then view.from.column else 0 fi,
+            if line == view.to.line then view.to.column else length + 1 fi,
+            colors)
+    si
+
+    /// Puts marks over the colors of a line.
+    ///
+    /// - colors: the parts that have a color, in order
+    /// - marks: the parts that get another one
+    over(colors: COLORED[], marks: COLORED[]) -> COLORED[] is
+        let result mut = colors
+
+        for mark in marks do
+            result = result
+                |> flat_map(c => [
+                    COLORED(c.start, min(c.end, mark.start), c.code),
+                    COLORED(max(c.start, mark.end), c.end, c.code)
+                ])
+                |> filter(c => c.end > c.start)
+                |> cat([mark])
+                |> sort((a, b) => a.start - b.start)
+                |> ARRAY()
+        od
+
+        return result
     si
 
     /// The end of a text that fits in a number of columns.
@@ -104,12 +183,40 @@ namespace Editing.Drawing is
         return text.substring(start)
     si
 
-    /// The status row: one text at the left and one at the right, which is left out if there isn't room.
-    status(left: string, right: string, columns: int) -> string is
-        let start = left.substring(0, Line.index_at(left, columns))
-        let used = Line.column_of(start, start.length)
-        let end = if used + 2 + right.length <= columns then right else "" fi
+    /// Splits text into lines of a width, at spaces if it can.
+    wrap(text: string, columns: int) -> string{} is
+        for line in text.split('\n') do
+            let rest mut = line
 
-        return "{REVERSE}{row(start, 0, columns, 0, 0)}{"".pad_right(columns - used - end.length)}{end}{PLAIN}"
+            while Line.column_of(rest, rest.length) > columns do
+                let most = max(1, Line.index_at(rest, columns))
+                let space = rest.substring(0, min(most + 1, rest.length)).last_index_of(' ')
+                let end = if space > 0 then space else most fi
+
+                yield rest.substring(0, end)
+                rest = rest.substring(end).trim_start()
+            od
+
+            yield rest
+        od
+    si
+
+    /// The status row: one text at the left and one at the right. If there isn't room for both, the left
+    /// one is cut, or the right one is left out if it takes more than half of the row.
+    status(left: string, right: string, columns: int) -> string => status(left, right, columns, 0, 0)
+
+    /// The status row, with part of the text at the left shown without the reverse of the rest.
+    ///
+    /// - from: the index where that part starts
+    /// - to: the index after its end
+    status(left: string, right: string, columns: int, from: int, to: int) -> string is
+        let end = if right.length <= columns / 2 then right else "" fi
+        let room = if end.length > 0 then columns - end.length - 2 else columns fi
+        let start = left.substring(0, Line.index_at(left, room))
+        let used = Line.column_of(start, start.length)
+
+        let parts = [COLORED(0, from, REVERSE), COLORED(to, start.length, REVERSE)] |> filter(p => p.end > p.start) |> list()
+
+        return "{row(start, 0, columns, 0, 0, parts)}{REVERSE}{"".pad_right(columns - used - end.length)}{end}{PLAIN}"
     si
 si

@@ -1,6 +1,25 @@
 use default
+use Ghul.Cli.Repl.COLOUR_CHOICE
+use Ghul.Cli.Repl.PALETTE
+use Ghul.Cli.Repl.ThemeChoice
 
 USAGE: string => "usage: edit <file>"
+
+/// The colors for ghūl source: those that EDIT_THEME names, which is `dark`, `light` or `none`. If it isn't set, they are for the
+/// background that the terminal says it has in COLORFGBG, or for a dark one.
+palette() -> PALETTE? is
+    let environment = (name: string) => Ghul.environment()[name]
+
+    let choice =
+        case environment("EDIT_THEME")
+        when "dark" then ThemeChoice.DARK
+        when "light" then ThemeChoice.LIGHT
+        when "none" then ThemeChoice.NONE
+        else ThemeChoice.AUTO
+        esac
+
+    return COLOUR_CHOICE.palette(choice, COLOUR_CHOICE.depth(environment), () -> string? => null, environment("COLORFGBG"))
+si
 
 entry(args: string[]) -> int is
     if args.count != 1 \/ args[0] =~ "" \/ args[0] =~ "--help" then
@@ -22,7 +41,18 @@ entry(args: string[]) -> int is
         keys.is_waiting
         system.take_signal_keys()
 
-        Editing.EDITOR(document, keys, system, text => (IO.Std.out.write(text); IO.Std.out.flush())).run()
+        let editor = Editing.EDITOR(document, keys, system, text => (IO.Std.out.write(text); IO.Std.out.flush()))
+
+        editor.palette = palette()
+
+        if Editing.COLORING.can_color(args[0]) then
+            let compiler = use COMPILER(IO.Path.get_full_path(args[0]))
+
+            editor.analyzer = compiler
+            editor.run()
+        else
+            editor.run()
+        fi
 
         return 0
     catch e: Editing.DocumentException

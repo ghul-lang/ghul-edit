@@ -24,10 +24,25 @@ namespace Editing is
         // Whether the next change can become part of the last one.
         _is_open: bool
 
+        // The first line that changed since `take_first_changed` was last called.
+        _first_changed: int
+
         /// - content: the whole text, with `\n` at the end of each line
         init(content: string) is
             _lines = content.split('\n') |> LIST()
             _changes = LIST[_CHANGE]()
+        si
+
+        /// A number that is different after each change.
+        version: int
+
+        /// Gives the first line that has changed since this was last called. If nothing has changed, it is a line after the end.
+        take_first_changed() -> int is
+            let result = _first_changed
+
+            _first_changed = int.max_value - 1
+
+            return result
         si
 
         /// The number of lines, at least 1.
@@ -192,6 +207,9 @@ namespace Editing is
         _put(from: Position, to: Position, text: string) -> Position is
             let before = _lines[from.line].substring(0, from.column)
             let after = _lines[to.line].substring(to.column)
+
+            _first_changed = min(_first_changed, from.line)
+            version = version + 1
 
             if !text.contains('\n') then
                 _lines[from.line] = "{before}{text}{after}"

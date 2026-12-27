@@ -1,0 +1,157 @@
+use default
+use Json.Value
+
+/// The compiler of the `ghul` command, which this starts for the project that a file is in.
+///
+/// - path: the whole path of the file
+class COMPILER(path: string): Editing.Analyzer, Ghul.Disposable is
+    MANIFEST: string static => "ghul-project.json"
+
+    // The longest reply, in characters.
+    REPLY_LIMIT: int static => 100_000_000
+
+    // For a file without a project. It is compiled by itself.
+    ALONE: string static =>
+        "{{\"name\":\"edit\",\"kind\":\"program\",\"targets\":[\"native\"],\"sources\":[\"*.ghul\"],"
+        "\"dependencies\":{{\"ghul-runtime\":{{\"version\":\">=64.0.0\"}}}}}}"
+
+    _path
+
+    // Has the compiler's arguments, and the manifest for a file without a project.
+    _work: string
+
+    // An empty file with a name that nothing else has, which gives the folder its name.
+    _place: string
+
+    _replies: LIST[string]
+    _child: Process.Child?
+    _is_disposed: bool
+
+    is_ready: bool => _child?
+    failure: string?
+    others: (path: string, source: string)[]
+
+    init(..) is
+        _place = IO.Path.get_temp_file_name()
+        _work = "{_place}.edit"
+        _replies = LIST[string]()
+        others = []
+        Concurrency.detach(_run())
+    si
+
+    send(request: string) is
+        Concurrency.detach(_send(_child!, request))
+    si
+
+    take() -> string? is
+        Concurrency.SCHEDULER.run_ready(0L)
+
+        if _replies.count == 0 then
+            return null
+        fi
+
+        let result = _replies[0]
+
+        _replies.remove_at(0)
+
+        return result
+    si
+
+    dispose() is
+        _is_disposed = true
+        _child?.dispose()
+
+        IO.File.delete(_place)
+
+        if IO.Directory.exists(_work) then
+            IO.Directory.delete(_work, true)
+        fi
+    si
+
+    // The folder with the project that the file is in, or null.
+    _project: string? is
+        let folder mut = IO.Path.get_directory_name(_path)
+
+        while let f = folder do
+            if IO.File.exists(IO.Path.combine(f, MANIFEST)) then
+                return f
+            fi
+
+            folder = IO.Path.get_directory_name(f)
+        od
+
+        return null
+    si
+
+    _run() -> Concurrency.Future is
+        try
+            await _start()
+        catch e: Ghul.Exception
+            failure = "the compiler can't check this file: {e.message}"
+        yrt
+    si
+
+    _start() -> Concurrency.Future is
+        IO.Directory.create_directory(_work)
+
+        let project = _project
+
+        if !project? then
+            IO.File.write_all_text(IO.Path.combine(_work, MANIFEST), ALONE)
+        fi
+
+        let folder = project ?? _work
+        let arguments = IO.Path.combine(_work, "arguments")
+        let globs = IO.Path.combine(_work, "sources")
+        let compiler = await _ghul(["project", "compiler", "--json"], folder)
+
+        await _ghul(["project", "response-file", "--output", arguments, "--source-globs", globs], folder)
+
+        if project? then
+            others = SOURCES.of(project, IO.File.read_all_lines(globs)) |> filter(s => s.path !~ _path) |> list()
+        fi
+
+        let command = Json.as_array(Json.parse(compiler))! |> map(v => Json.as_string(v)!) |> LIST()
+        let child = (await Process.start(
+            Process.Command(command[0], (command |> skip(1)) ++ ["--analyse", "@{arguments}"])
+                .in_directory(folder)
+                .discarding_error()))!
+
+        if _is_disposed then
+            child.dispose()
+            return
+        fi
+
+        _child = child
+
+        while let line = (await child.output.receive_line(REPLY_LIMIT))! do
+            _replies.add(line)
+        od
+
+        if !_is_disposed then
+            failure = "the compiler stopped, so this file isn't checked any more"
+        fi
+    si
+
+    // If the compiler has stopped, the end of its output says so.
+    _send(child: Process.Child, request: string) -> Concurrency.Future is
+        let _ = await child.input.send_line(request)
+    si
+
+    // What the `ghul` command prints.
+    _ghul(arguments: string[], folder: string) -> Concurrency.Future[string] is
+        let result = await Process.run(Process.Command("ghul", arguments).in_directory(folder))
+
+        if !result? then
+            throw Ghul.Exception("the ghul command didn't start")
+        fi
+
+        let output = result!
+
+        if output.exit_code != 0 then
+            throw Ghul.Exception((output.error.trim().split('\n') |> first()) ?? "the ghul command failed")
+        fi
+
+        return output.output.trim()
+    si
+si
