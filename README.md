@@ -66,16 +66,16 @@ The editor shows the source in `.ghul` files in color. It uses colors for a dark
 
 ## errors and warnings
 
-While you edit a `.ghul` file, the editor runs the ghūl compiler to check it. It underlines errors and warnings, and the
-bottom row shows how many there are, and the message for the line that the cursor is in. To see all the messages, press
+While you edit a `.ghul` file, the editor runs the ghūl compiler to check it. It underlines errors and warnings. The
+bottom row shows how many there are, and it shows the message for the line that the cursor is in. To see all the messages, press
 Ctrl-K and then L.
 
 If there is a `ghul-project.json` in the file's directory, or in one above it, the compiler checks the file with the rest
 of that project. If not, it checks the file by itself. In a large project, the first check can take many seconds. You can
 go on editing until it finishes.
 
-The editor uses the compiler that `ghul build` uses. If it can't find the `ghul` command, it says so, and you can
-edit the file without the checks.
+The editor uses the compiler that `ghul build` uses. If it can't find the `ghul` command, it shows a message, and
+you can edit the file without the checks.
 
 ## using it in a program
 
