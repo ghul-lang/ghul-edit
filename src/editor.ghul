@@ -164,12 +164,21 @@ namespace Editing is
         _update_analysis() -> bool is
             let analysis = _analysis
 
-            if !analysis? \/ !analysis.update() then
+            if !analysis? then
+                return false
+            fi
+
+            let was_unavailable = analysis.unavailable?
+
+            if !analysis.update() then
                 return false
             fi
 
             if analysis.has_failed then
                 _message = analyzer?.failure ?? ""
+            elif analysis.unavailable? /\ !was_unavailable then
+                // This is shown when there isn't another message.
+                _message = ""
             fi
 
             return true
@@ -396,6 +405,7 @@ namespace Editing is
             _message =
                 if !analysis? then "the compiler doesn't check this file"
                 elif analysis.has_failed then analyzer?.failure ?? ""
+                elif analysis.unavailable? then analysis.unavailable
                 elif !analysis.is_ready then "the compiler hasn't replied yet"
                 else "there aren't any problems" fi
 
@@ -428,6 +438,11 @@ namespace Editing is
         // The analysis if it can be asked. If not, there is a message that says why.
         _to_ask() -> ANALYSIS? is
             if let analysis = _analysis /\ !analysis.has_failed then
+                if let why = analysis.unavailable then
+                    _message = why
+                    return null
+                fi
+
                 if !analysis.is_ready then
                     _message = "the compiler is starting"
                 fi
@@ -842,7 +857,7 @@ namespace Editing is
 
                     result.add(Drawing.status("{name}  {call.text}", summary, columns, start + call.from, start + call.to))
                 else
-                    let message = if _message.length > 0 then _message else _problem_at(cursor.line) fi
+                    let message = if _message.length > 0 then _message else _analysis?.unavailable ?? _problem_at(cursor.line) fi
 
                     result.add(Drawing.status(if message.length > 0 then "{name}  {message}" else name fi, summary, columns))
                 fi
