@@ -23,10 +23,15 @@ class CHECKER: Editing.Analyzer is
     more_errors: int public
     _has_other: bool
 
+    // Whether the reply to an edit leaves out an error that only `compile` finds.
+    is_quick: bool public
+    _path: string
+
     init() is
         requests = LIST[string]()
         _replies = LIST[string]()
         described = "x: int"
+        _path = ""
     si
 
     send(request: string) is
@@ -44,6 +49,11 @@ class CHECKER: Editing.Analyzer is
                 "{{\"kind\":\"completion\",\"items\":[{{\"name\":\"_own\",\"description\":\"_own: int\"}},{{\"name\":\"=~\",\"description\":\"=~(int)\"}},{{\"name\":\"count\",\"description\":\"count: int\"}},"
                 "{{\"name\":\"add\",\"description\":\"add(int)\"}},{{\"name\":\"add\",\"description\":\"add(string)\"}},"
                 "{{\"name\":\"contains\",\"description\":\"contains(int)\"}}]}}")
+            return
+        when "compile" then
+            _replies.add(
+                "{{\"kind\":\"diagnostics\",\"diagnostics\":[{{\"path\":\"{_path}\",\"start_line\":1,\"start_column\":1,\"end_line\":1,"
+                "\"end_column\":2,\"severity\":1,\"message\":\"found later\"}}],\"checked_paths\":[\"{_path}\"],\"compile_needed\":false}}")
             return
         when "hover" then
             _replies.add("{{\"kind\":\"hover\",\"signature\":\"{described}\",\"doc\":\"What it does.\"}}")
@@ -64,6 +74,8 @@ class CHECKER: Editing.Analyzer is
         fi
 
         let path = Json.as_string(Json.get(file, "path")!)!
+        _path = path
+
         let lines = Json.as_string(Json.get(file, "source")!)!.split('\n')
 
         let found = [
@@ -80,7 +92,7 @@ class CHECKER: Editing.Analyzer is
             if _has_other
         ]
 
-        _replies.add("{{\"kind\":\"diagnostics\",\"diagnostics\":[{found ++ more |> join(",")}],\"checked_paths\":[\"{path}\"],\"compile_needed\":false}}")
+        _replies.add("{{\"kind\":\"diagnostics\",\"diagnostics\":[{found ++ more |> join(",")}],\"checked_paths\":[\"{path}\"],\"compile_needed\":{is_quick}}}")
     si
 
     take() -> string? is
@@ -379,4 +391,19 @@ long_text_is_split_at_spaces() is
     assert Editing.Drawing.wrap("one two three\nfour", 8) |> join("|") =~ "one two|three|four"
     assert Editing.Drawing.wrap("abcdefghij", 4) |> join("|") =~ "abcd|efgh|ij"
     assert Editing.Drawing.wrap("abcd efgh", 4) |> join("|") =~ "abcd|efgh"
+si
+
+@test()
+what_a_quick_check_leaves_out_is_asked_for_after_a_pause() is
+    let checker = CHECKER()
+
+    checker.is_quick = true
+    checker.reply_wait = 20
+
+    let session = checked("a", checker, [typed("bc"), repeat[IO.Key?](null, 60) |> LIST()])
+    let kinds = checker.requests |> map(r => ANALYSIS_MESSAGES.kind_of(r) ?? "") |> filter(k => k !~ "signature") |> LIST()
+
+    // Once, after the last edit.
+    assert session.status.contains("found later") /\ session.status.contains("1 problem")
+    assert kinds |> count(k => k =~ "compile") == 1 /\ kinds[kinds.count - 1] =~ "compile"
 si
