@@ -56,7 +56,8 @@ The editor opens only UTF-8 text. It keeps the file's line endings, its permissi
 When you save, the editor first writes the whole text to a second file in the same directory, and deletes that file
 after it has written yours. If your computer stops while you are saving, look for a file such as `.notes.txt.edit-1`.
 
-If another program has changed the file since you opened it, the editor asks before it saves over it.
+If another program changes the file while you have it open, the editor loads it again. You can undo that with Ctrl-Z. If
+you have unsaved changes, the editor keeps your text, and asks before it saves over the file.
 
 A control character in the file is shown as `·`.
 

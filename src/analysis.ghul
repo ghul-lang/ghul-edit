@@ -12,7 +12,8 @@ namespace Editing is
         send(request: string)
 
         /// The next reply that has come, or null if there isn't one yet. If the analyzer can't answer now but can later, the reply
-        /// has the kind "unavailable", and a "message" that says why. The editor shows that, and sends the text again after a second.
+        /// has the kind "unavailable", and a "message" that says why. The editor shows that beside the problems that it has, and sends
+        /// the text again after a second.
         take() -> string?
 
         /// Why there won't be any more replies, or null if there can be.
@@ -75,7 +76,8 @@ namespace Editing is
         /// Why the file can't be checked now, or null. The analyzer is asked again later.
         unavailable: string?
 
-        /// What the compiler reports about the file, in the order of the lines. It can be about the text as it was a moment ago.
+        /// What the compiler reports about the file, in the order of the lines. It can be about the text as it was a moment ago, or
+        /// before the analyzer became unavailable.
         problems: LIST[ANALYSIS_PROBLEM]
 
         init(..) is
@@ -193,7 +195,6 @@ namespace Editing is
                 _unavailable_time = Time.Stopwatch.start_new()
                 _refused = _sent
                 unavailable = _message_of(reply) ?? "the file can't be checked now"
-                problems.clear()
 
                 if _first? then
                     // Send the other files again too.
