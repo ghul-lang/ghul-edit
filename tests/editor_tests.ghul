@@ -198,3 +198,41 @@ nothing_is_written_while_nothing_changes() is
     s.saved()
     t.saved()
 si
+
+// What the screen has after some keys and then a change to the file by another program, and what the file has at the end.
+changed_outside(content: string, keys: LIST[IO.Key?], change: (string) -> void) -> (shown: string[], file: string) is
+    let path = IO.Path.get_temp_file_name()
+    let place = PLACE()
+    let terminal = TERMINAL(60, 6)
+
+    place.columns = 60
+    IO.File.write_all_text(path, content)
+    Editing.EDITOR(
+        Editing.DOCUMENT(path, place), WAITING(keys, () is change(path) si), place, (text: string) is terminal.write(text) si).run()
+
+    let file = IO.File.read_all_text(path)
+
+    IO.File.delete(path)
+
+    return (shown = 0..6 |> map(i => terminal[i]) |> LIST(), file = file)
+si
+
+@test()
+a_file_that_another_program_changes_is_loaded_again() is
+    let (shown, file) = changed_outside(
+        "one\ntwo\n",
+        pressed([plain(KeyCode.DOWN), plain(KeyCode.END)]),
+        path is IO.File.write_all_text(path, "zero\none\ntwo\n") si)
+
+    // What was shown stays where it is.
+    assert file =~ "zero\none\ntwo\n" /\ shown[0] =~ "one" /\ shown[1] =~ "two"
+    assert shown[5].contains("loaded again") /\ shown[5].contains("3:4") /\ !shown[5].contains(" *")
+si
+
+@test()
+changes_that_arent_saved_stay_when_another_program_changes_the_file() is
+    let (shown, file) = changed_outside("one\n", typed("X"), path is IO.File.write_all_text(path, "two\n") si)
+
+    assert shown[0] =~ "Xone" /\ file =~ "two\n"
+    assert !shown[5].contains("loaded")
+si

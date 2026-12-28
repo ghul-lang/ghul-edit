@@ -121,7 +121,9 @@ class PRESSED(keys: LIST[Key?], before_end: () -> void): Editing.Keys is
 
     init(..) is si
 
-    is_waiting: bool => _next >= _keys.count \/ _keys[_next]?
+    is_waiting: bool => is_at_end \/ _keys[_next]?
+
+    is_at_end: bool => _next >= _keys.count
 
     read(wait_ms: int) -> Key? is
         if _next >= _keys.count then
@@ -141,6 +143,33 @@ class PRESSED(keys: LIST[Key?], before_end: () -> void): Editing.Keys is
         _next = _next + 1
 
         return _keys[_next - 1]
+    si
+si
+
+// Keys, and then a wait for as long as the editor asks for it, up to three seconds. Another program changes the file at the start of
+// that.
+class WAITING(keys: LIST[Key?], change: () -> void): Editing.Keys is
+    _pressed: PRESSED
+    _change
+    _time: Time.Stopwatch?
+
+    init(..) is _pressed = PRESSED(keys, () is si); si
+
+    is_waiting: bool => _pressed.is_waiting /\ (if let time = _time then time.elapsed_milliseconds >= 3000L else !_is_at_end fi)
+
+    _is_at_end: bool => _pressed.is_at_end
+
+    read(wait_ms: int) -> Key? is
+        if !_is_at_end then
+            return _pressed.read(wait_ms)
+        elif !_time? then
+            _time = Time.Stopwatch.start_new()
+            _change()
+        fi
+
+        Concurrency.sleep(min(wait_ms, 100)).wait()
+
+        return null
     si
 si
 

@@ -8,11 +8,13 @@ namespace Editing is
         /// Whether it can take a request yet. Until then, `take` gives it time to start.
         is_ready: bool
 
-        /// Sends a request, without waiting for it to arrive.
+        /// Sends a request, without waiting for it to arrive. If the reply to an edit says that it isn't complete, the editor asks for
+        /// `compile` when the user stops typing.
         send(request: string)
 
         /// The next reply that has come, or null if there isn't one yet. If the analyzer can't answer now but can later, the reply
-        /// has the kind "unavailable", and a "message" that says why. The editor shows that, and sends the text again after a second.
+        /// has the kind "unavailable", and a "message" that says why. The editor shows that beside the problems that it has, and sends
+        /// the text again after a second.
         take() -> string?
 
         /// Why there won't be any more replies, or null if there can be.
@@ -40,6 +42,10 @@ namespace Editing is
         // How long to wait before sending the text again to an analyzer that wasn't available, in milliseconds.
         RETRY_WAIT: long static => 1000L
 
+        // How long to wait after the last reply about the text before asking for what it left out, in milliseconds. That can take
+        // seconds, so it isn't done while the user types.
+        COMPILE_WAIT: long static => 400L
+
         _analyzer
         _text
 
@@ -56,6 +62,12 @@ namespace Editing is
         _asked: QUERY?
 
         _is_asked: bool
+
+        // Whether problems in the rest of the program can be out of date, whether a reply about those is due, and the time since the
+        // last reply about the text.
+        _is_incomplete: bool
+        _is_compiling: bool
+        _checked_time: Time.Stopwatch
 
         // How long the analyzer has been unavailable since it last said so, or null if it is available.
         _unavailable_time: Time.Stopwatch?
@@ -75,11 +87,13 @@ namespace Editing is
         /// Why the file can't be checked now, or null. The analyzer is asked again later.
         unavailable: string?
 
-        /// What the compiler reports about the file, in the order of the lines. It can be about the text as it was a moment ago.
+        /// What the compiler reports about the file, in the order of the lines. It can be about the text as it was a moment ago, or
+        /// before the analyzer became unavailable.
         problems: LIST[ANALYSIS_PROBLEM]
 
         init(..) is
             _sent = -1
+            _checked_time = Time.Stopwatch.start_new()
             problems = LIST[ANALYSIS_PROBLEM]()
         si
 
@@ -140,6 +154,10 @@ namespace Editing is
                 _asked = query
                 _next = null
                 _is_asked = true
+            elif _is_incomplete /\ !_unavailable_time? /\ _checked_time.elapsed_milliseconds >= COMPILE_WAIT then
+                _analyzer.send(ANALYSIS_MESSAGES.compile())
+                _is_compiling = true
+                _is_asked = true
             fi
         si
 
@@ -185,15 +203,17 @@ namespace Editing is
             when "error" then
                 _is_asked = false
                 _asked = null
+                _is_compiling = false
+                _is_incomplete = false
 
                 return false
             when "unavailable" then
                 _is_asked = false
                 _asked = null
+                _is_compiling = false
                 _unavailable_time = Time.Stopwatch.start_new()
                 _refused = _sent
                 unavailable = _message_of(reply) ?? "the file can't be checked now"
-                problems.clear()
 
                 if _first? then
                     // Send the other files again too.
@@ -210,8 +230,15 @@ namespace Editing is
 
             let check = ANALYSIS_MESSAGES.check(reply)
 
-            _is_asked = false
+            // The analyzer can also report about the files by itself, such as before it answers a question.
+            if !_asked? then
+                _is_asked = false
+            fi
+
             unavailable = null
+            _is_incomplete = !check.is_complete \/ (_is_incomplete /\ !_is_compiling)
+            _is_compiling = false
+            _checked_time.restart()
 
             if let file = _first /\ !_is_known(file, check.problems |> count(p => p.path =~ path /\ p.severity == 1)) then
                 _is_asked = true

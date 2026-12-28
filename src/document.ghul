@@ -11,6 +11,13 @@ namespace Editing is
         // What the file had when it was read or written, or null if it wasn't there.
         _bytes: ARRAY[ubyte]?
 
+        // What the file had when it was last found to have changed. Another program can still be writing it, so it isn't loaded
+        // until it has the same content twice.
+        _found: ARRAY[ubyte]?
+
+        // Content that couldn't be loaded, which isn't tried again.
+        _refused: ARRAY[ubyte]?
+
         _system: System
         _has_mark: bool
 
@@ -42,27 +49,68 @@ namespace Editing is
             fi
 
             let bytes = _read()
-            let content mut = ""
 
-            if bytes? then
-                // Decoding leaves out a byte order mark at the start.
-                _has_mark = bytes.count >= 3 /\ bytes[0] == 0xEF`ub /\ bytes[1] == 0xBB`ub /\ bytes[2] == 0xBF`ub
-                content = Text.Encoding.utf8.get_string(bytes)
-
-                // It also puts another character in place of a mistake, so saving wouldn't give back the same bytes.
-                if !_equals(_encode(content), bytes) then
-                    throw DocumentException("{path} isn't UTF-8 text")
-                fi
-            fi
-
-            _bytes = bytes
             is_new = !bytes?
+            text = TEXT(if bytes? then _decode(bytes) else "" fi)
+            _bytes = bytes
+        si
+
+        // The text of a file's bytes, with `\n` at the end of each line. This also notes how the file marks its start and its
+        // line ends, unless it isn't UTF-8 text.
+        _decode(bytes: ARRAY[ubyte]) -> string is
+            // Decoding leaves out a byte order mark at the start.
+            let has_mark = bytes.count >= 3 /\ bytes[0] == 0xEF`ub /\ bytes[1] == 0xBB`ub /\ bytes[2] == 0xBF`ub
+            let content = Text.Encoding.utf8.get_string(bytes)
+
+            // It also puts another character in place of a mistake, so saving wouldn't give back the same bytes.
+            if !_equals(_encode(content, has_mark), bytes) then
+                throw DocumentException("{path} isn't UTF-8 text")
+            fi
 
             let ends = content.split('\n').count - 1
 
+            _has_mark = has_mark
             is_crlf = ends > 0 /\ content.split("\r\n").count - 1 == ends
-            text = TEXT(if is_crlf then content.replace("\r\n", "\n") else content fi)
+
+            return if is_crlf then content.replace("\r\n", "\n") else content fi
         si
+
+        /// Whether the file seemed to have changed when `read_changed` last looked, so it's worth looking again soon.
+        is_changing: bool => _found?
+
+        /// Looks whether another program has changed the file, and gives its new text if it has. The caller puts that in `text`,
+        /// and calls `mark_saved` on it.
+        ///
+        /// Gives null if the file is the same, if it doesn't exist now, or if it can still be changing: call this again after a
+        /// moment.
+        ///
+        /// Throws a `DocumentException`, once for each change, if the new content can't be read or isn't UTF-8 text.
+        read_changed() -> string? is
+            let found = _found
+
+            _found = null
+
+            let now = _read()
+
+            if !now? \/ _is(now, _bytes) \/ _is(now, _refused) then
+                return null
+            elif !_is(now, found) then
+                _found = now
+                return null
+            fi
+
+            _refused = now
+
+            let result = _decode(now)
+
+            _refused = null
+            _bytes = now
+            is_new = false
+
+            return result
+        si
+
+        _is(bytes: ARRAY[ubyte], other: ARRAY[ubyte]?) -> bool => if other? then _equals(bytes, other) else false fi
 
         /// The file's name without its directory.
         name: string => IO.Path.get_file_name(path) ?? path
@@ -98,7 +146,7 @@ namespace Editing is
                 content = content.replace("\n", "\r\n")
             fi
 
-            let bytes = _encode(content)
+            let bytes = _encode(content, _has_mark)
 
             // Written into the same file, not moved over it, so that it keeps its permissions and the links to it.
             let copy = _name_of_copy()
@@ -117,8 +165,8 @@ namespace Editing is
             yrt
         si
 
-        _encode(content: string) -> ARRAY[ubyte] =>
-            Text.Encoding.utf8.get_bytes(if _has_mark then "\uFEFF{content}" else content fi)
+        _encode(content: string, has_mark: bool) -> ARRAY[ubyte] =>
+            Text.Encoding.utf8.get_bytes(if has_mark then "\uFEFF{content}" else content fi)
 
         _name_of_copy() -> string is
             let directory = IO.Path.get_directory_name(path) ?? ""

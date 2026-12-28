@@ -120,3 +120,38 @@ a_character_and_its_marks_are_one_place() is
     assert Editing.Line.index_at(line, 3) == 3
     assert Editing.Line.column_of("a\tb", 2) == 4
 si
+
+// The text after loading `after` over `before`, with the cursor as `|` and the top line. Undo then gives `before` again.
+loaded(before: string, cursor: Position, top: int, after: string) -> string is
+    let view = Editing.VIEW(Editing.TEXT(before))
+
+    view.move(Position(top, 0), false)
+    view.scroll(80, 1)
+    view.move(cursor, false)
+    view.load(after)
+
+    assert view.text.read() =~ after
+
+    let result = "{view.text.read(Position(0, 0), view.cursor)}|{view.text.read(view.cursor, view.text.end)} {view.top}"
+
+    view.text.undo()
+    assert view.text.read() =~ before /\ (before =~ after \/ !view.text.undo()?)
+
+    return result
+si
+
+@test()
+loading_other_content_keeps_the_cursor_in_its_line() is
+    // A change after it, before it, and in its line.
+    assert loaded("a\nb\nc\n", Position(1, 1), 1, "a\nb\nX\nc\n") =~ "a\nb|\nX\nc\n 1"
+    assert loaded("a\nb\nc\n", Position(1, 1), 1, "X\nY\na\nb\nc\n") =~ "X\nY\na\nb|\nc\n 3"
+    assert loaded("a\nb\nc\n", Position(2, 1), 1, "b\nc\n") =~ "b\nc|\n 0"
+    assert loaded("a\nlong\nc\n", Position(1, 4), 0, "a\nx\nc\n") =~ "a\nx|\nc\n 0"
+
+    // At the ends, and with nothing the same.
+    assert loaded("a", Position(0, 1), 0, "a\nb") =~ "a|\nb 0"
+    assert loaded("a\nb", Position(1, 1), 1, "a") =~ "a| 0"
+    assert loaded("a\nb", Position(1, 1), 1, "") =~ "| 0"
+    assert loaded("", Position(0, 0), 0, "a\nb") =~ "|a\nb 0"
+    assert loaded("a\nb", Position(1, 0), 0, "a\nb") =~ "a\n|b 0"
+si

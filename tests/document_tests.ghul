@@ -83,3 +83,40 @@ no_copy_is_left_after_saving() is
     assert !(IO.Directory.get_files(directory) |> any(f => f.contains(".{d.name}.edit-")))
     IO.File.delete(d.path)
 si
+
+@test()
+a_change_by_another_program_is_read_when_it_is_complete() is
+    let d = open_text("a\n")
+
+    assert !d.read_changed()?
+
+    // The first look can be in the middle of a write.
+    IO.File.write_all_text(d.path, "b\r\n")
+    assert !d.read_changed()? /\ d.is_changing
+    IO.File.write_all_text(d.path, "b\r\nc\r\n")
+    assert !d.read_changed()? /\ d.is_changing
+    assert (d.read_changed() ?? "") =~ "b\nc\n"
+    assert d.is_crlf /\ !d.is_changing /\ !d.is_changed_outside()
+    assert !d.read_changed()?
+
+    IO.File.delete(d.path)
+    assert !d.read_changed()? /\ !d.is_changing
+si
+
+@test()
+a_change_that_isnt_text_is_reported_once() is
+    let d = open_text("a\r\n")
+
+    IO.File.write_all_bytes(d.path, [0xFFub] |> ARRAY())
+    assert !d.read_changed()?
+    assert (failure(() is d.read_changed() si) ?? "").contains("isn't UTF-8")
+    assert !d.read_changed()? /\ !d.is_changing
+
+    // It is still a change, so saving asks, and the text keeps its line ends.
+    assert d.is_changed_outside() /\ d.is_crlf
+
+    IO.File.write_all_text(d.path, "b\n")
+    d.read_changed()
+    assert (d.read_changed() ?? "") =~ "b\n"
+    IO.File.delete(d.path)
+si

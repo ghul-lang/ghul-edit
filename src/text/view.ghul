@@ -121,6 +121,49 @@ namespace Editing is
             _moved(text.replace(start, end, "", ChangeKind.ERASING))
         si
 
+        /// Puts other content in place of the whole text, as one change to undo. Only the lines that are different change, so the
+        /// cursor, the selection and what is shown stay where they are in the rest.
+        ///
+        /// - content: the new content, with `\n` at the end of each line
+        load(content: string) is
+            let lines = content.split('\n')
+            let shorter = min(lines.count, text.count)
+            let same_before = 0..shorter |> take_while(i => lines[i] =~ text[i]) |> count()
+            let same_after = 0..shorter - same_before
+                |> take_while(i => lines[lines.count - 1 - i] =~ text[text.count - 1 - i])
+                |> count()
+
+            let old_end = text.count - same_after
+            let moved = lines.count - text.count
+            let changed = lines |> skip(same_before) |> take(lines.count - same_before - same_after)
+
+            let place = (at: Position) => if at.line >= old_end then Position(at.line + moved, at.column) else at fi
+            let new_anchor = place(anchor)
+            let new_cursor = place(cursor)
+
+            text.end_change()
+
+            if same_after > 0 then
+                let added = changed |> map(l => "{l}\n") |> string()
+
+                text.replace(Position(same_before, 0), Position(old_end, 0), added, ChangeKind.OTHER)
+            elif same_before > 0 then
+                let added = changed |> map(l => "\n{l}") |> string()
+
+                text.replace(Position(same_before - 1, text[same_before - 1].length), text.end, added, ChangeKind.OTHER)
+            else
+                text.replace(Position(0, 0), text.end, content, ChangeKind.OTHER)
+            fi
+
+            if top >= old_end then
+                top = top + moved
+            fi
+
+            top = min(top, text.count - 1)
+            _go(new_anchor, false)
+            move(new_cursor, true)
+        si
+
         // Without ending the change, so that the next one can go on from it.
         _moved(to: Position) is
             cursor = to

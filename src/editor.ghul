@@ -25,6 +25,10 @@ namespace Editing is
         // How long to wait for a key at a time while the analyzer is to reply.
         REPLY_WAIT: int static => 10
 
+        // How long to wait before looking again whether another program has changed the file, in milliseconds. It is longer for a
+        // file that takes long to read: at most a hundredth of the time goes to that.
+        FILE_WAIT: long static => 1000L
+
         // A key that comes this soon after Enter was pasted, not typed.
         PASTE_WAIT: int static => 15
 
@@ -70,6 +74,11 @@ namespace Editing is
 
         _copied: string
         _message: string
+
+        // The time since the file was last read to see whether it has changed, and how long to wait from then.
+        _file_time: Time.Stopwatch
+        _file_wait: long
+
         _is_quitting: bool
         _is_done: bool
 
@@ -84,6 +93,8 @@ namespace Editing is
             view = VIEW(document.text)
             _typed = ""
             _call_version = -1
+            _file_time = Time.Stopwatch.start_new()
+            _file_wait = FILE_WAIT
             _wanted = ""
             _copied = ""
             _message = if document.is_new then "new file" else "Ctrl-S saves, Ctrl-Q quits, Ctrl-K has more" fi
@@ -127,6 +138,7 @@ namespace Editing is
                         fi
                     fi
 
+                    _look_at_file()
                     _measure()
                     _draw()
                 od
@@ -158,6 +170,33 @@ namespace Editing is
             od
 
             return null
+        si
+
+        // Loads the file again if another program has changed it. Not while the text has changes that aren't saved: then the
+        // user is asked when saving. And not while something is open that has places in the text.
+        _look_at_file() is
+            if
+                _file_time.elapsed_milliseconds < _file_wait \/ view.text.is_changed \/ _half? \/
+                _question? \/ _list? \/ _names?
+            then
+                return
+            fi
+
+            _file_time.restart()
+
+            try
+                if let content = _document.read_changed() then
+                    view.load(content)
+                    view.text.mark_saved()
+                    _about = null
+                    _message = "loaded again: it has changed"
+                fi
+            catch e: DocumentException
+                _message = "changed by another program: {e.message}"
+            yrt
+
+            _file_wait = if _document.is_changing then long(WAIT) else max(FILE_WAIT, _file_time.elapsed_milliseconds * 100L) fi
+            _file_time.restart()
         si
 
         // Gives whether there is something new to show.
