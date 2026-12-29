@@ -58,6 +58,10 @@ namespace Editing is
         /// The compiler's analyzer, or null if there isn't one. Set it before `run`.
         analyzer: Analyzer? public
 
+        /// Called with the path of a file before the editor opens it beside the ones that are open. It returns null, or a message that says
+        /// why the editor can't open it, such as a lack of memory. Set it before `run`.
+        refusal: ((string) -> string?)? public
+
         // What the compiler says about the files that it checks, or null while none of those has been opened.
         _checks: ANALYSIS?
 
@@ -93,6 +97,9 @@ namespace Editing is
         _is_quitting: bool
         _is_done: bool
 
+        // The files and folders that `open` was called for, which aren't shown yet.
+        _to_open: LIST[string]
+
         // A key that was read too soon, and the first half of a character that comes as two keys.
         _held: IO.Key?
         _half: char?
@@ -106,6 +113,7 @@ namespace Editing is
             _files = LIST[OPEN_FILE]([OPEN_FILE(document, COLORING.can_color(path))])
             _places = LIST[(path: string, position: Position)]()
             _dropped = SET[OPEN_FILE]()
+            _to_open = LIST[string]()
             _typed = ""
             _call_version = -1
             _wanted = ""
@@ -129,6 +137,31 @@ namespace Editing is
 
             list.other = typed => _other_file(typed)
             _list = list
+        si
+
+        /// Shows a file, and opens it if it isn't open. For a folder, this opens the list of the project's files. You can call it while `run`
+        /// runs, from `Keys` or from a task: it happens after the key that is being handled. It closes a list or a question that is open.
+        ///
+        /// - path: the file or folder
+        open(path: string) is _to_open.add(IO.Path.get_full_path(path)); si
+
+        // Does what `open` was called for.
+        _open_files() is
+            for path in _to_open do
+                _list = null
+                _names = null
+                _question = null
+                _is_quitting = false
+                _message = ""
+
+                if IO.Directory.exists(path) then
+                    list_files()
+                else
+                    _choose_file(path)
+                fi
+            od
+
+            _to_open.clear()
         si
 
         _choice(file: OPEN_FILE) -> CHOICE =>
@@ -178,6 +211,10 @@ namespace Editing is
         si
 
         _opened(path: string) -> OPEN_FILE is
+            if let refuse = refusal, message = refuse(path) then
+                throw DocumentException(message)
+            fi
+
             let is_checked = COLORING.can_color(path) /\ (FOLDER.has(_folder, path) \/ _is_other(path))
             let result = OPEN_FILE(DOCUMENT(path, _system), is_checked)
 
@@ -237,6 +274,7 @@ namespace Editing is
                         fi
                     fi
 
+                    _open_files()
                     _look_at_files()
                     _measure()
                     _draw()
@@ -253,7 +291,7 @@ namespace Editing is
             _ask_call()
 
             while left > 0 do
-                if _update_analysis() then
+                if _update_analysis() \/ _to_open.count > 0 then
                     return null
                 fi
 
