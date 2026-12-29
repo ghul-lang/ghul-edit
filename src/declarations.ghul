@@ -2,13 +2,32 @@ namespace Editing is
     use default
     use Ghul.Repl.ANALYSIS_MESSAGES
 
-    /// Asks the analyzer where a name is declared, and reads the reply.
+    /// Asks the analyzer where a name is declared or used, and reads the reply.
     class DECLARATIONS is
         init() is si
 
         /// The request about the name at a position, which counts from 1. The reply is "definition".
         request(path: string, line: int, column: int) -> string static =>
             Json.write(ANALYSIS_MESSAGES.position("definition", path, line, column))
+
+        /// The request for the uses of the name at a position, which counts from 1. The reply is "references".
+        uses_request(path: string, line: int, column: int) -> string static =>
+            Json.write(ANALYSIS_MESSAGES.position("references", path, line, column))
+
+        /// The places in the reply to `uses_request`, in the order of the files' paths. Each is there once.
+        uses(reply: string) -> LIST[(path: string, position: Position)] static is
+            let result = LIST[(path: string, position: Position)]()
+
+            for place in places(reply) |> sort((a, b) => if a.path =~ b.path then a.position <> b.position else string.compare_ordinal(a.path, b.path) fi) do
+                let last = result.count - 1
+
+                if last < 0 \/ result[last].path !~ place.path \/ !(result[last].position =~ place.position) then
+                    result.add(place)
+                fi
+            od
+
+            return result
+        si
 
         /// The places in the reply. A name with several overloads can have several.
         places(reply: string) -> LIST[(path: string, position: Position)] static =>

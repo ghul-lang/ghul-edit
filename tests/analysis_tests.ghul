@@ -29,6 +29,12 @@ class CHECKER: Editing.Analyzer is
     // The places in the reply to `definition`.
     declared: LIST[(path: string, line: int, column: int)] public
 
+    // What `format` makes of the text, or null if it leaves it.
+    formatted: string? public
+
+    // The files that were closed.
+    closed: LIST[string]
+
     /// The uses of the one name that can be renamed, and how long that is.
     uses: LIST[(path: string, line: int, column: int)] public
     name_length: int public
@@ -44,7 +50,10 @@ class CHECKER: Editing.Analyzer is
         _path = ""
         declared = LIST[(path: string, line: int, column: int)]()
         uses = LIST[(path: string, line: int, column: int)]()
+        closed = LIST[string]()
     si
+
+    close(path: string) is closed.add(path); si
 
     start() is
         starts = starts + 1
@@ -76,6 +85,19 @@ class CHECKER: Editing.Analyzer is
                 |> map(p => "{{\"file\":\"{p.path}\",\"start_line\":{p.line},\"start_column\":{p.column},\"end_line\":{p.line},\"end_column\":{p.column + 1}}}")
 
             _replies.add("{{\"kind\":\"definition\",\"locations\":[{places |> join(",")}]}}")
+            return
+        when "references" then
+            let places = uses
+                |> map(p => "{{\"file\":\"{p.path}\",\"start_line\":{p.line},\"start_column\":{p.column},\"end_line\":{p.line},\"end_column\":{p.column + 1}}}")
+
+            _replies.add("{{\"kind\":\"references\",\"locations\":[{places |> join(",")}]}}")
+            return
+        when "format" then
+            let result = Json.object()
+
+            Json.set(result, "kind", Json.of("format"))
+            Json.set(result, "text", Json.of(formatted ?? Json.as_string(Json.get(Json.parse(request), "source")!)!))
+            _replies.add(Json.write(result))
             return
         when "rename" then
             let new_name = Json.as_string(Json.get(Json.parse(request), "new_name")!)!
@@ -310,7 +332,7 @@ a_letter_chooses_from_the_list_of_actions() is
     assert open.shown |> any(row => row.contains("F  Open a file"))
     assert open.status.starts_with("Choose a letter")
     assert checked("x\nbad", CHECKER(), [pressed([control('k'), key_for('p')])]).status.ends_with("2:1")
-    assert checked("x\nbad", CHECKER(), [pressed([control('k')] ++ repeat(plain(IO.KeyCode.DOWN), 5) ++ [plain(IO.KeyCode.ENTER)] |> list())]).status.ends_with("2:1")
+    assert checked("x\nbad", CHECKER(), [pressed([control('k')] ++ repeat(plain(IO.KeyCode.DOWN), 6) ++ [plain(IO.KeyCode.ENTER)] |> list())]).status.ends_with("2:1")
     assert checked("x\nbad", CHECKER(), [pressed([control('k'), plain(IO.KeyCode.ESCAPE)])]).status.ends_with("1:1")
 si
 
@@ -445,4 +467,30 @@ what_a_quick_check_leaves_out_is_asked_for_after_a_pause() is
     // Once, after the last edit.
     assert session.status.contains("found later") /\ session.status.contains("1 problem")
     assert kinds |> count(k => k =~ "compile") == 1 /\ kinds[kinds.count - 1] =~ "compile"
+si
+
+format_file: LIST[IO.Input?] => all([pressed([control('k'), key_for('i')]), pause()])
+
+@test()
+a_file_is_formatted_as_one_change_and_the_cursor_stays_at_its_character() is
+    let checker = CHECKER()
+
+    checker.formatted = "f(\n    a,\n    b\n)\nlast\n"
+
+    // The cursor is at the `b`.
+    let there = pressed([plain(IO.KeyCode.RIGHT), plain(IO.KeyCode.RIGHT), plain(IO.KeyCode.RIGHT), plain(IO.KeyCode.RIGHT)])
+    let session = SESSION("f(a,b)\nlast\n", all([pause(), there, format_file]), ".ghul", checker)
+
+    assert session.status.contains("formatted") /\ session.status.ends_with("3:5")
+    session.saved()
+
+    let undone = SESSION("f(a,b)\nlast\n", all([pause(), format_file, pressed([control('z'), control('s')])]), ".ghul", checker)
+
+    assert undone.saved() =~ "f(a,b)\nlast\n"
+si
+
+@test()
+the_status_says_why_a_file_is_not_formatted() is
+    assert checked("good", CHECKER(), [format_file]).status.contains("formatted already")
+    assert checked("bad", CHECKER(), [format_file]).status.contains("syntax error")
 si

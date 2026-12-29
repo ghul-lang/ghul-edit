@@ -211,6 +211,97 @@ namespace Editing is
             move(new_cursor, true)
         si
 
+        // The last line of the selection. A line that only has its start selected doesn't count.
+        _last_line: int => if to.line > from.line /\ to.column == 0 then to.line - 1 else to.line fi
+
+        /// Makes the lines of the selection, or the line of the cursor, comments. If they all are already, this makes them source again.
+        ///
+        /// - mark: what a comment starts with
+        comment(mark: string) is
+            let lines = from.line::_last_line |> filter(i => text[i].trim().length > 0) |> LIST()
+            let start_of = (line: string) => line |> take_while(c => c == ' ' \/ c == '\t') |> count()
+
+            if lines |> all(i => text[i].substring(start_of(text[i])).starts_with(mark)) then
+                replace_all([
+                    REPLACEMENT(Position(i, start), Position(i, start + mark.length + if text[i].substring(start + mark.length).starts_with(" ") then 1 else 0 fi), "")
+                    for i in lines
+                    for start in [start_of(text[i])]
+                ])
+            else
+                let start = (lines |> map(i => start_of(text[i])) |> min())!
+
+                replace_all([REPLACEMENT(Position(i, start), Position(i, start), "{mark} ") for i in lines])
+            fi
+        si
+
+        /// The line of the cursor, with a line end. It is empty for the empty line after the last line end.
+        whole_line: string => if cursor.line == text.count - 1 /\ text[cursor.line].length == 0 then "" else "{text[cursor.line]}\n" fi
+
+        /// Removes the line of the cursor. After the last line, an empty line is left, so that `insert_lines` can put the line back.
+        erase_line() is
+            let line = cursor.line
+            let column = cursor.column
+            let end = if line < text.count - 1 then Position(line + 1, 0) else text.end fi
+
+            text.end_change()
+            text.replace(Position(line, 0), end, "", ChangeKind.OTHER)
+            move(Position(line, column), false)
+        si
+
+        /// Puts whole lines above the line of the cursor, which stays where it is in its line.
+        ///
+        /// - lines: the lines, each with a line end
+        insert_lines(lines: string) is
+            let place = cursor
+            let start = Position(place.line, 0)
+
+            text.end_change()
+
+            let end = text.replace(start, start, lines, ChangeKind.OTHER)
+
+            move(Position(end.line, place.column), false)
+        si
+
+        /// Moves to the first letter of the line, or to the start of the line if the cursor is there already.
+        ///
+        /// - selects: whether the selection goes on to there
+        move_to_start(selects: bool) is
+            let line = text[cursor.line]
+            let first = line |> take_while(c => c == ' ' \/ c == '\t') |> count()
+
+            move(Position(cursor.line, if cursor.column == first \/ first == line.length then 0 else first fi), selects)
+        si
+
+        /// Puts in place of the text one that only has other spaces and line ends, as one change to undo. The cursor stays at the same
+        /// character.
+        ///
+        /// - content: the new content, with `\n` at the end of each line
+        load_formatted(content: string) is
+            let line = text[cursor.line]
+            let is_on_character = cursor.column < line.length /\ !line[cursor.column].is_white_space
+            let before = text.read(Position(0, 0), cursor) |> count(c => !c.is_white_space)
+            let wanted = if is_on_character then before + 1 else before fi
+
+            load(content)
+
+            let count mut = 0
+
+            for i in 0..text.count do
+                for (column, c) in text[i] |> index() do
+                    if !c.is_white_space then
+                        count = count + 1
+
+                        if count == wanted then
+                            move(Position(i, if is_on_character then column else column + 1 fi), false)
+                            return
+                        fi
+                    fi
+                od
+            od
+
+            move(if wanted == 0 then Position(0, 0) else text.end fi, false)
+        si
+
         /// Puts other content in place of the whole text, as one change to undo. Only the lines that are different change, so the
         /// cursor, the selection and what is shown stay where they are in the rest.
         ///

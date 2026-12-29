@@ -20,6 +20,12 @@ namespace Editing is
         /// the text again after a second.
         take() -> string?
 
+        /// Says that the editor has closed a file, after it has sent the text that the file has on the disk. An analyzer that reads
+        /// files itself can then read this one again.
+        ///
+        /// - path: the file's whole path
+        close(path: string) is si
+
         /// Why there won't be any more replies, or null if there can be.
         failure: string?
 
@@ -78,6 +84,10 @@ namespace Editing is
         // The files whose text was in the last request.
         _sent: LIST[CHECKED_FILE]
 
+        // The files that were closed since the last request with text, with what they have on the disk, and those that were in it.
+        _closed: LIST[(path: string, source: string)]
+        _sent_closed: LIST[(path: string, source: string)]
+
         // Whether the analyzer has been given the other files of the program.
         _has_others: bool
 
@@ -135,6 +145,8 @@ namespace Editing is
             _shown = CHECKED_FILE(path, text)
             _files = LIST[CHECKED_FILE]([_shown])
             _sent = LIST[CHECKED_FILE]()
+            _closed = LIST[(path: string, source: string)]()
+            _sent_closed = LIST[(path: string, source: string)]()
             _checked_time = Time.Stopwatch.start_new()
             analyzer.start()
         si
@@ -149,6 +161,28 @@ namespace Editing is
             else
                 _shown = CHECKED_FILE(path, text)
                 _files.add(_shown)
+                _closed.remove_all(c => c.path =~ path)
+            fi
+        si
+
+        /// Forgets the text of a file, and gives the analyzer what the file has on the disk. If the file is shown, call `show` for
+        /// another one after this.
+        ///
+        /// - path: its whole path
+        /// - content: what it has on the disk, which is empty if it doesn't exist
+        close(path: string, content: string) is
+            if let known = _files |> find(f => f.path =~ path) then
+                _files.remove(known)
+                _sent.remove(known)
+
+                if known == _shown then
+                    _shown = CHECKED_FILE(path, TEXT(content))
+                fi
+
+                // If each file is a program of its own, the analyzer has only the one that is shown.
+                if !_alone? then
+                    _closed.add((path = path, source = content))
+                fi
             fi
         si
 
@@ -206,7 +240,7 @@ namespace Editing is
                 if let time = _unavailable_time then
                     _refused != _version \/ time.elapsed_milliseconds >= RETRY_WAIT
                 else
-                    files.count > 0
+                    files.count > 0 \/ _closed.count > 0
                 fi
 
             if is_due then
@@ -224,7 +258,12 @@ namespace Editing is
                 fi
 
                 _has_others = true
+                others.remove_all(o => _closed |> any(c => c.path =~ o.path))
+                others.add_range(_closed |> filter(c => c.path !~ _shown.path))
+                _sent_closed = _closed
+                _closed = LIST[(path: string, source: string)]()
                 _send(others, files)
+                _sent_closed |> each(c => _analyzer.close(c.path))
                 _unavailable_time = null
             elif let query = _next then
                 _analyzer.send(query.request)
@@ -290,7 +329,7 @@ namespace Editing is
             let kind = ANALYSIS_MESSAGES.kind_of(reply) ?? ""
 
             case kind
-            when "completion", "hover", "signature", "definition", "rename" then
+            when "completion", "hover", "signature", "definition", "references", "rename", "format" then
                 let query = _asked
 
                 _is_asked = false
@@ -317,6 +356,9 @@ namespace Editing is
                 for file in _sent do
                     file.sent = -1
                 od
+
+                _closed.insert_range(0, _sent_closed |> filter(s => !(_closed |> any(c => c.path =~ s.path)) /\ !(_files |> any(f => f.path =~ s.path))) |> LIST())
+                _sent_closed.clear()
 
                 if _first? then
                     // Send the other files again too.

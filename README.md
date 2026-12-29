@@ -25,19 +25,23 @@ lists the others.
 
 | key | effect |
 | --- | --- |
-| arrows, Home, End, Page Up, Page Down | move |
+| arrows, Home, End, Page Up, Page Down | move. Home goes to the first letter of the line, and to the start of the line if you press it again |
 | Ctrl with left or right | move by a word |
 | Ctrl with Home or End | move to the start or the end of the file |
 | Shift with any of those | select |
 | Ctrl-A | select everything |
-| Ctrl-C, Ctrl-X, Ctrl-V | copy, cut and paste |
+| Ctrl-C, Ctrl-X, Ctrl-V | copy, cut and paste. If nothing is selected, Ctrl-C and Ctrl-X take the whole line, and Ctrl-V then puts it above the line of the cursor |
 | Ctrl-Z, Ctrl-Y | undo and redo |
 | Ctrl-F | find text as you type it. Enter or F3 goes to the next match, and Shift-F3 to the previous one. If text in one line is selected, that's the text to find until you type something else |
 | Ctrl-R | replace text. The editor asks what to find and what to put there, and then about each place |
 | Ctrl-G | go to a line |
 | Ctrl-O | open a file, or go to one that's already open |
+| Ctrl-W | close the file. If it's the only one, the editor quits |
+| Ctrl-/ | make the selected lines comments, or uncomment them |
+| Ctrl-] | go to the matching bracket. In a `.ghul` file this also goes from `is` to `si`, from `if` to `fi`, and so on |
 | Ctrl-D or F12 | go to the declaration of the name at the cursor |
 | Ctrl-B | go back to where you were before that |
+| Ctrl-U or Shift-F12 | list the uses of the name at the cursor |
 | Ctrl-Space | complete the name at the cursor |
 | Ctrl-E or F1 | describe the name at the cursor |
 | F2 | rename what the name at the cursor stands for |
@@ -50,7 +54,9 @@ lists the others.
 
 If your keyboard doesn't have function keys, use Ctrl-K instead: it has the same actions.
 
-Copying and pasting works inside the editor. To paste from another program, use your terminal's own paste command.
+Ctrl-C and Ctrl-X also send the text to your terminal, so that you can paste it in other programs, if your terminal supports the OSC 52 escape
+sequence. If the text is too long for that, you can paste it only in the editor. To paste text from another program, use your terminal's own
+paste command.
 
 If you search for text in lowercase, the editor also finds it in capitals. If the text you search for has a capital
 letter, the case has to match. To find only whole names, press Ctrl-W while the bottom row asks what to find: `min` then doesn't
@@ -106,7 +112,8 @@ The project is the nearest directory above the first file that has a `ghul-proje
 file's own directory. The list leaves out hidden files, directories named `out`, and other projects.
 
 Each file keeps its own cursor and its own changes to undo, and you can copy and paste between files. In the list, `*` marks
-the files with unsaved changes. Ctrl-S saves only the file that you can see. When you quit, the editor asks about each file with
+the files with unsaved changes. Ctrl-S saves only the file that you can see. Ctrl-W closes it, and shows the file that you used before it.
+If the file has unsaved changes, the editor asks whether to save them. When you quit, the editor asks about each file with
 unsaved changes.
 
 To save the text as another file, press Ctrl-K and then A, and type its name. The editor then shows the other file. The first file
@@ -138,10 +145,15 @@ error or a warning. While the cursor is in the arguments of a call, the bottom r
 Ctrl-D goes to the declaration of the name at the cursor, and opens the file that it's in. If the name has several
 declarations, the editor lists them. Ctrl-B goes back. The editor doesn't open declarations in libraries.
 
+Ctrl-U lists each place in the project that uses the name at the cursor, with its line. To shorten the list, type part of a file name
+or of a line. Press Enter to go to a place, and Ctrl-B to go back.
+
 F2 renames a variable, function, type or member. Type the new name and press Enter. The compiler finds every use of it in the
 project, so other things with the same name stay as they are. The editor opens the files that change, but doesn't save them. Ctrl-Z
 undoes the change in the file that you can see. You can't rename what a library declares. The compiler doesn't check first
 whether something else already has the new name.
+
+To format the file, press Ctrl-K and then I. Ctrl-Z undoes it. The compiler doesn't format a file that has a syntax error.
 
 The compiler checks each file with the unsaved text of the others that you have open. It doesn't check a file from another
 project.
@@ -176,12 +188,14 @@ fetches it and compiles it into your program:
 }
 ```
 
-Your program implements `Editing.System`, which gives the editor the size of the screen. `command/main.ghul` and
-`command/linux.ghul` are an example. To have colors, set the editor's `palette` before you call `run`. To have errors and
+Your program implements `Editing.System`, which gives the editor the size of the screen. To use your system's clipboard,
+implement its `copy` and `paste` too. `command/main.ghul` and `command/linux.ghul` are an example. To have colors, set the editor's `palette` before you call `run`. To have errors and
 warnings, set its `analyzer`: `command/analyzer.ghul` is one that starts the compiler. To run programs, set its `runner`:
 `command/runner.ghul` is one that uses the `ghul` command.
 
 If you don't want the editor to use the mouse, set `uses_mouse` to false before you call `run`.
+
+If your `analyzer` reads files itself, implement its `close` method: the editor calls it when the user closes a file.
 
 To open another file while the editor runs, call its `open` method. If you call it with a directory, the editor lists the files.
 
