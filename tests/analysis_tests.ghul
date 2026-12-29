@@ -332,7 +332,7 @@ a_letter_chooses_from_the_list_of_actions() is
     assert open.shown |> any(row => row.contains("F  Open a file"))
     assert open.status.starts_with("Choose a letter")
     assert checked("x\nbad", CHECKER(), [pressed([control('k'), key_for('p')])]).status.ends_with("2:1")
-    assert checked("x\nbad", CHECKER(), [pressed([control('k')] ++ repeat(plain(IO.KeyCode.DOWN), 6) ++ [plain(IO.KeyCode.ENTER)] |> list())]).status.ends_with("2:1")
+    assert checked("x\nbad", CHECKER(), [pressed([control('k')] ++ repeat(plain(IO.KeyCode.DOWN), 7) ++ [plain(IO.KeyCode.ENTER)] |> list())]).status.ends_with("2:1")
     assert checked("x\nbad", CHECKER(), [pressed([control('k'), plain(IO.KeyCode.ESCAPE)])]).status.ends_with("1:1")
 si
 

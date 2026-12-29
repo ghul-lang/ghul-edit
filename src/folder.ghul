@@ -1,5 +1,6 @@
 namespace Editing is
     use default
+    use Ghul.Repl.ANALYSIS_MESSAGES
 
     /// Finds the files that can be parts of the same program as a file, when nothing says which those are.
     class FOLDER is
@@ -66,6 +67,73 @@ namespace Editing is
             let start = if folder.ends_with("/") then folder else "{folder}/" fi
 
             return if path.starts_with(start) then path.substring(start.length) else IO.Path.get_file_name(path) ?? path fi
+        si
+
+        /// What to call a file of a library: the library's name, and the file's path from the library's folder. If the library doesn't have
+        /// a manifest with a name, it is the file's whole path.
+        ///
+        /// - path: the whole path of the file
+        name_in_library(path: string) -> string static is
+            if let folder = project_of(path) then
+                try
+                    let manifest = ANALYSIS_MESSAGES.parse(_strict(IO.File.read_all_text(IO.Path.combine(folder, MANIFEST))))
+
+                    if let m = manifest, name = ANALYSIS_MESSAGES.text(m, "name") then
+                        return "{name}: {name_in(folder, path)}"
+                    fi
+                catch e: Ghul.Exception
+                    // Its whole path will do.
+                yrt
+            fi
+
+            return path
+        si
+
+        // A manifest can have comments, and a comma before a closing bracket. This leaves those out.
+        _strict(text: string) -> string static is
+            let result = Text.StringBuilder()
+            let has_comma mut = false
+            let i mut = 0
+
+            while i < text.length do
+                let start = i
+                let c = text[i]
+                let next = if i + 1 < text.length then text[i + 1] else ' ' fi
+
+                i = i + 1
+
+                if c == '"' then
+                    while i < text.length /\ text[i] != '"' do
+                        i = i + if text[i] == '\\' then 2 else 1 fi
+                    od
+
+                    i = min(i + 1, text.length)
+                elif c == '/' /\ next == '/' then
+                    let end = text.index_of('\n', i)
+
+                    i = if end < 0 then text.length else end fi
+                    continue
+                elif c == '/' /\ next == '*' then
+                    let end = text.index_of("*/", i + 1)
+
+                    i = if end < 0 then text.length else end + 2 fi
+                    continue
+                elif c == ',' then
+                    has_comma = true
+                    continue
+                elif c.is_white_space then
+                    continue
+                fi
+
+                if has_comma /\ c != '}' /\ c != ']' then
+                    result.append(',')
+                fi
+
+                has_comma = false
+                result.append(text.substring(start, i - start))
+            od
+
+            return result.to_string()
         si
 
         /// The paths of the files in a folder and in those below it, from that folder. The nearest come first. It leaves out hidden

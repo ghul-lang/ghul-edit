@@ -82,6 +82,23 @@ printf '\ntwice(n: int) -> int => n * 2\n' > "$work/project/twice.ghul"
 [[ "$(sed -n 2p "$work/project/twice.ghul")" == "double(n: int) -> int => n * 2" ]] || fail "the declaration wasn't renamed"
 [[ "$(head -n 2 "$work/project/main.ghul" | tr '\n' '|')" == "double(3) // twice|double(4)|" ]] || fail "the uses weren't renamed"
 
+# F12 opens a library's file to read, F1 and F12 work there, and Alt-Left goes back to the project's file.
+printf 'use default\nlet n = [1] |> count()\nbad_name\n' > "$work/project/main.ghul"
+{
+    for i in $(seq 300); do if grep -q "1 problem" "$work/screen"; then break; fi; sleep 0.2; done
+    printf '\033'; sleep 0.5
+    printf '\033[B\033[F\033[D\033[D\033[D\033[24~'
+    for i in $(seq 100); do if grep -q "read-only" "$work/screen"; then break; fi; sleep 0.2; done
+    printf 'x'; sleep 0.5; printf '\033OP'; sleep 1
+    printf '\033[1;3D'; sleep 0.5
+    for keys in 'y' '\023' '\021'; do printf "$keys"; sleep 0.5; done
+} | script -qfec "stty rows 12 cols 90; '$edit' '$work/project'" "$work/screen" > /dev/null
+
+grep -q "ghul-runtime: .*read-only" "$work/screen" || fail "the library's file wasn't opened"
+grep -q "you can't change a library's file" "$work/screen" || fail "typing in the library's file didn't say why it can't be changed"
+grep -q "count\[" "$work/screen" || fail "the name in the library wasn't described"
+[[ "$(sed -n 2p "$work/project/main.ghul")" == "let n = [1] |> counyt()" ]] || fail "Alt-Left didn't go back"
+
 # The compiler finds the uses in both files, and formats the file. The spaces show that it did.
 printf 'twice(3)\nbad_name\n' > "$work/project/main.ghul"
 printf '\ntwice(n: int) -> int => n * 2\nother() -> int   =>   twice(4)\n' > "$work/project/twice.ghul"
