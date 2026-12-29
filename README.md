@@ -32,7 +32,7 @@ lists the others.
 | Ctrl-A | select everything |
 | Ctrl-C, Ctrl-X, Ctrl-V | copy, cut and paste |
 | Ctrl-Z, Ctrl-Y | undo and redo |
-| Ctrl-F | find text as you type it. Enter or F3 goes to the next match, and Shift-F3 to the previous one |
+| Ctrl-F | find text as you type it. Enter or F3 goes to the next match, and Shift-F3 to the previous one. If text in one line is selected, that's the text to find until you type something else |
 | Ctrl-G | go to a line |
 | Ctrl-O | open a file, or go to one that's already open |
 | Ctrl-D or F12 | go to the declaration of the name at the cursor |
@@ -51,7 +51,8 @@ Copying and pasting works inside the editor. To paste from another program, use 
 If you search for text in lowercase, the editor also finds it in capitals. If the text you search for has a capital
 letter, the case has to match.
 
-Tab types four spaces. If a line in the file starts with a tab when you open it, the key types a tab instead.
+Tab types four spaces. If a line in the file starts with a tab when you open it, the key types a tab instead. If you
+have selected something, Tab indents the selected lines. Shift-Tab unindents them, or the line of the cursor.
 
 ## files
 

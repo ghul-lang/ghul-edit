@@ -18,6 +18,9 @@ namespace Editing is
         // The column that moving up and down keeps to.
         _wanted: int
 
+        // Whether the cursor went to a place that can be far away, and that hasn't been shown yet.
+        _has_jumped: bool
+
         init(..) is
             cursor = Position(0, 0)
             anchor = Position(0, 0)
@@ -42,6 +45,12 @@ namespace Editing is
         move(to: Position, selects: bool) is
             _go(to, selects)
             _wanted = Line.column_of(text[cursor.line], cursor.column)
+        si
+
+        /// Moves the cursor to a place that can be far away. If the text scrolls to show it, there are lines above and below it.
+        jump(to: Position) is
+            move(to, false)
+            _has_jumped = true
         si
 
         /// Selects what is between two places, with the cursor at the second.
@@ -103,7 +112,7 @@ namespace Editing is
 
         /// Puts text in place of the selection, or at the cursor, and leaves the cursor after it.
         insert(inserted: string, kind: ChangeKind) is
-            let end = text.replace(from, to, inserted, if is_selected then ChangeKind.OTHER else kind fi)
+            let end = text.replace(from, to, inserted, kind)
 
             _moved(end)
         si
@@ -119,6 +128,46 @@ namespace Editing is
             let end = if other < cursor then cursor else other fi
 
             _moved(text.replace(start, end, "", ChangeKind.ERASING))
+        si
+
+        /// Moves the lines of the selection, or the line of the cursor, in or out by one step. What is selected stays selected.
+        ///
+        /// - step: what a line that moves in gets at its start. Empty lines don't get it
+        /// - is_out: whether the lines move out, by a tab or as many spaces as the step is wide
+        indent(step: string, is_out: bool) is
+            let first = from.line
+            let last = if to.line > first /\ to.column == 0 then to.line - 1 else to.line fi
+            let width = Line.column_of(step, step.length)
+
+            let without = (line: string) =>
+                if line.starts_with("\t") then
+                    line.substring(1)
+                else
+                    line.substring(line |> take(width) |> take_while(c => c == ' ') |> count())
+                fi
+
+            let lines = first::last
+                |> map(i => if is_out then without(text[i]) elif text[i].length > 0 then "{step}{text[i]}" else "" fi)
+                |> ARRAY()
+
+            // A place at the start of a line stays there, so that all of the line stays selected.
+            let place = (at: Position) =>
+                if at.line > last \/ at.column == 0 then
+                    at
+                else
+                    Position(at.line, max(0, at.column + lines[at.line - first].length - text[at.line].length))
+                fi
+
+            let new_anchor = place(anchor)
+            let new_cursor = place(cursor)
+
+            if first::last |> any(i => !(lines[i - first] =~ text[i])) then
+                text.end_change()
+                text.replace(Position(first, 0), Position(last, text[last].length), lines |> join("\n"), ChangeKind.OTHER)
+            fi
+
+            move(new_anchor, false)
+            move(new_cursor, true)
         si
 
         /// Puts other content in place of the whole text, as one change to undo. Only the lines that are different change, so the
@@ -176,10 +225,22 @@ namespace Editing is
         /// - columns: the width of the part of the screen for the text
         /// - rows: its height
         scroll(columns: int, rows: int) is
+            let shown = top
+
             if cursor.line < top then
                 top = cursor.line
             elif cursor.line >= top + rows then
                 top = cursor.line - rows + 1
+            fi
+
+            if _has_jumped then
+                _has_jumped = false
+
+                let around = min(3, (rows - 1) / 2)
+
+                if cursor.line < shown + around \/ cursor.line >= shown + rows - around then
+                    top = max(0, min(cursor.line - rows / 2, text.count - rows))
+                fi
             fi
 
             let column = Line.column_of(text[cursor.line], cursor.column)
@@ -225,6 +286,7 @@ namespace Editing is
 
                 if index >= 0 then
                     select(Position(line, index), Position(line, index + wanted.length))
+                    _has_jumped = true
                     return true
                 fi
             od

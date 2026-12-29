@@ -87,6 +87,9 @@ namespace Editing is
         _question: Question?
         _typed: string
 
+        // Whether that is still what the editor put there, which the next thing typed replaces.
+        _is_suggested: bool
+
         // What was last looked for, and where the cursor was before that.
         _wanted: string
         _start: Position
@@ -445,6 +448,12 @@ namespace Editing is
 
             let all = text.to_string()
 
+            if view.is_selected /\ all |> all(c => c == '\t') then
+                // The key again before the first one was handled.
+                all |> each(_ => view.indent(_file.tab, false))
+                return
+            fi
+
             if all =~ first then
                 _type_one(first)
                 return
@@ -458,7 +467,9 @@ namespace Editing is
         si
 
         _type_one(text: string) is
-            if text =~ "\t" then
+            if text =~ "\t" /\ view.is_selected then
+                view.indent(_file.tab, false)
+            elif text =~ "\t" then
                 view.insert(_file.tab, ChangeKind.TYPING)
             elif text =~ "\n" then
                 // The new line starts as far in as this one.
@@ -505,6 +516,7 @@ namespace Editing is
                 fi
             when IO.KeyCode.BACKSPACE then view.erase(view.before(false))
             when IO.KeyCode.DELETE then view.erase(view.after(key.control))
+            when IO.KeyCode.TAB then view.indent(_file.tab, true)
             when IO.KeyCode.F1 then _describe()
             when IO.KeyCode.F3 then _find_next(key.shift)
             when IO.KeyCode.F8 then _next_problem(key.shift)
@@ -586,14 +598,20 @@ namespace Editing is
 
         _next_problem(is_backwards: bool) is
             if let analysis = _with_problems(), problem = analysis.next(view.cursor, is_backwards) then
-                view.move(analysis.place(problem), false)
+                _go_to_problem(analysis, problem)
             fi
+        si
+
+        // The message is shown until the next key, even in a call, where the status row otherwise has the parameters.
+        _go_to_problem(analysis: ANALYSIS, problem: Ghul.Repl.ANALYSIS_PROBLEM) is
+            view.jump(analysis.place(problem))
+            _message = problem.message
         si
 
         _list_problems() is
             if let analysis = _with_problems() then
                 _list = CHOICES("Problems", [
-                    CHOICE(null, "{p.start_line}: {p.message}", "", () => view.move(analysis.place(p), false))
+                    CHOICE(null, "{p.start_line}: {p.message}", "", () => _go_to_problem(analysis, p))
                     for p in analysis.problems
                 ], false)
             fi
@@ -764,7 +782,7 @@ namespace Editing is
 
             if _show(place.path) then
                 _places.add(from)
-                view.move(place.position, false)
+                view.jump(place.position)
             fi
         si
 
@@ -780,7 +798,7 @@ namespace Editing is
             _places.remove_at(_places.count - 1)
 
             if _show(place.path) then
-                view.move(place.position, false)
+                view.jump(place.position)
             fi
         si
 
@@ -946,6 +964,7 @@ namespace Editing is
         _ask(question: Question, typed: string) is
             _question = question
             _typed = typed
+            _is_suggested = typed.length > 0
         si
 
         _answer(key: IO.Key) is
@@ -988,12 +1007,14 @@ namespace Editing is
         // Changes what was typed for the question. Gives whether it did.
         _edit_answer(key: IO.Key) -> bool is
             if key.code == IO.KeyCode.BACKSPACE then
-                _typed = _typed.substring(0, Line.previous(_typed, _typed.length))
+                _typed = if _is_suggested then "" else _typed.substring(0, Line.previous(_typed, _typed.length)) fi
+                _is_suggested = false
                 return true
             fi
 
             if let text = _text_of(key) /\ !(text =~ "\n") then
-                _typed = "{_typed}{text}"
+                _typed = if _is_suggested then text else "{_typed}{text}" fi
+                _is_suggested = false
                 return true
             fi
 
@@ -1028,7 +1049,7 @@ namespace Editing is
                 let line: int mut = 0
 
                 if int.try_parse(_typed, line ref) /\ line > 0 then
-                    view.move(Position(line - 1, 0), false)
+                    view.jump(Position(line - 1, 0))
                 elif _typed.length > 0 then
                     _message = "\"{_typed}\" isn't a line number"
                 fi
@@ -1105,7 +1126,9 @@ namespace Editing is
                 let end = Drawing.end_of(_typed, max(0, columns - label.length - _message.length - 4))
                 let left = "{label}{end}"
 
-                result.add(Drawing.status(left, _message, columns))
+                let suggested = if _is_suggested then end.length else 0 fi
+
+                result.add(Drawing.status(left, _message, columns, left.length - suggested, left.length))
                 _screen.show(result, _rows, min(Line.column_of(left, left.length), columns - 1))
             else
                 let cursor = view.cursor

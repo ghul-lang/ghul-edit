@@ -283,6 +283,15 @@ next_and_previous_problem_go_round() is
 si
 
 @test()
+a_problem_in_a_call_is_shown_until_the_next_key() is
+    let here = checked("f(1, bad)", CHECKER(), [pressed([control('p')]), pause()])
+    assert here.status.contains("this is bad") /\ !here.status.contains("a: int")
+
+    let after = checked("f(1, bad)", CHECKER(), [pressed([control('p')]), pause(), pressed([plain(IO.KeyCode.RIGHT)]), pause()])
+    assert after.status.contains("a: int")
+si
+
+@test()
 a_letter_chooses_from_the_list_of_actions() is
     let open = checked("x\nbad", CHECKER(), [pressed([control('k')])])
 
