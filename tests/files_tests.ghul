@@ -7,6 +7,11 @@ class FILES(files: (name: string, content: string)[]) is
     terminal: TERMINAL
     editor: Editing.EDITOR?
 
+    // What the program that has the editor asks it to open, once the keys have been read up to this point.
+    asked: (after: int, name: string)? public
+
+    refusal: ((string) -> string?)? public
+
     init(..) is
         folder = "{IO.Path.get_temp_file_name()}.folder"
         terminal = TERMINAL(80, 14)
@@ -28,9 +33,10 @@ class FILES(files: (name: string, content: string)[]) is
         place.columns = terminal.columns
         place.rows = terminal.rows
 
-        let made = Editing.EDITOR(Editing.DOCUMENT(at(name), place), PRESSED(all(([pause()] ++ keys) |> list()), () is si), place, text => terminal.write(text))
+        let made = Editing.EDITOR(Editing.DOCUMENT(at(name), place), ASKING(PRESSED(all(([pause()] ++ keys) |> list()), () is si), self), place, text => terminal.write(text))
 
         made.analyzer = analyzer
+        made.refusal = refusal
 
         if is_folder then
             made.list_files()
@@ -44,6 +50,30 @@ class FILES(files: (name: string, content: string)[]) is
     status: string => terminal[terminal.rows - 1].replace("[", "").replace("]", "")
     is_shown(text: string) -> bool => 0..terminal.rows |> any(i => terminal[i].replace("[", "").replace("]", "").contains(text))
     delete() is IO.Directory.delete(folder, true); si
+si
+
+// Keys, during which the program asks the editor to open something.
+class ASKING(keys: PRESSED, files: FILES): Editing.Keys is
+    _count: int
+
+    init(..) is si
+
+    is_waiting: bool => keys.is_waiting
+
+    read(wait_ms: int) -> IO.Key? is
+        let key = keys.read(wait_ms)
+
+        if key? then
+            _count = _count + 1
+        fi
+
+        if let asked = files.asked /\ _count == asked.after then
+            files.asked = null
+            files.editor!.open(files.at(asked.name))
+        fi
+
+        return key
+    si
 si
 
 open_list: LIST[IO.Key?] => pressed([control('o')])
@@ -310,5 +340,43 @@ the_status_row_is_as_wide_as_the_screen() is
     files.edit("main.ghul", [], null)
     assert files.terminal[13].ends_with("1]")
     assert files.status.length == 80
+    files.delete()
+si
+
+@test()
+the_program_can_refuse_to_open_another_file() is
+    let files = project()
+
+    files.refusal = path => if path.ends_with("notes.txt") then "too large" else null fi
+    files.edit("main.ghul", [open("notes")], null)
+    assert files.status.contains("too large") /\ files.terminal[0].contains("ain one")
+
+    // Going back to an open file isn't opening one.
+    files.edit("notes.txt", [open("main"), open("notes")], null)
+    assert files.status.starts_with("notes.txt")
+    files.delete()
+si
+
+@test()
+the_program_can_open_a_file_while_the_editor_runs() is
+    let files = project()
+
+    files.asked = (after = 0, name = "part/face.ghul")
+    files.edit("main.ghul", [pause(), typed("x")], null)
+    assert files.terminal[0] =~ "xface"
+
+    // It opens between two keys, and what is typed after that goes into it.
+    files.asked = (after = 1, name = "part/face.ghul")
+    files.edit("main.ghul", [typed("1"), pause(), typed("2")], null)
+    assert files.terminal[0] =~ "2face"
+
+    // It closes a question, so the answer doesn't go to another file.
+    files.asked = (after = 2, name = "notes.txt")
+    files.edit("main.ghul", [typed("1"), pressed([control('q')]), pause(), typed("y"), pressed([control('q')])], null)
+    assert files.status.starts_with("Save the changes to notes.txt?") /\ files["main.ghul"] =~ "main one\n"
+
+    files.asked = (after = 0, name = "")
+    files.edit("main.ghul", [pause()], null)
+    assert files.status.starts_with("Open: ")
     files.delete()
 si

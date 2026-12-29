@@ -129,6 +129,11 @@ Your program implements `Editing.System`, which gives the editor the size of the
 `command/linux.ghul` are an example. To have colors, set the editor's `palette` before you call `run`. To have errors and
 warnings, set its `analyzer`: `command/analyzer.ghul` is one that starts the compiler.
 
+To open another file while the editor runs, call its `open` method. If you call it with a directory, the editor lists the files.
+
+If your system limits a program's memory, set `refusal` to a function that returns a message when there isn't enough for another
+file. The editor then shows the message and keeps the files that are open.
+
 ## running the tests
 
 ```sh
