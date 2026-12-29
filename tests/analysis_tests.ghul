@@ -29,6 +29,10 @@ class CHECKER: Editing.Analyzer is
     // The places in the reply to `definition`.
     declared: LIST[(path: string, line: int, column: int)] public
 
+    /// The uses of the one name that can be renamed, and how long that is.
+    uses: LIST[(path: string, line: int, column: int)] public
+    name_length: int public
+
     // How many times it was started.
     starts: int
     _path: string
@@ -39,6 +43,7 @@ class CHECKER: Editing.Analyzer is
         described = "x: int"
         _path = ""
         declared = LIST[(path: string, line: int, column: int)]()
+        uses = LIST[(path: string, line: int, column: int)]()
     si
 
     start() is
@@ -71,6 +76,13 @@ class CHECKER: Editing.Analyzer is
                 |> map(p => "{{\"file\":\"{p.path}\",\"start_line\":{p.line},\"start_column\":{p.column},\"end_line\":{p.line},\"end_column\":{p.column + 1}}}")
 
             _replies.add("{{\"kind\":\"definition\",\"locations\":[{places |> join(",")}]}}")
+            return
+        when "rename" then
+            let new_name = Json.as_string(Json.get(Json.parse(request), "new_name")!)!
+            let edits = uses
+                |> map(u => "{{\"file\":\"{u.path}\",\"start_line\":{u.line},\"start_column\":{u.column},\"end_line\":{u.line},\"end_column\":{u.column + name_length - 1},\"new_name\":\"{new_name}\"}}")
+
+            _replies.add("{{\"kind\":\"rename\",\"edits\":[{edits |> join(",")}]}}")
             return
         when "hover" then
             _replies.add("{{\"kind\":\"hover\",\"signature\":\"{described}\",\"doc\":\"What it does.\"}}")
@@ -280,6 +292,15 @@ next_and_previous_problem_go_round() is
     assert checked(content, CHECKER(), [pressed([control('p'), control('p'), control('p')])]).status.ends_with("2:1")
     assert checked(content, CHECKER(), [pressed([shift(IO.KeyCode.F8)])]).status.ends_with("3:2")
     assert checked("x", CHECKER(), [pressed([control('p')])]).status.contains("there aren't any")
+si
+
+@test()
+a_problem_in_a_call_is_shown_until_the_next_key() is
+    let here = checked("f(1, bad)", CHECKER(), [pressed([control('p')]), pause()])
+    assert here.status.contains("this is bad") /\ !here.status.contains("a: int")
+
+    let after = checked("f(1, bad)", CHECKER(), [pressed([control('p')]), pause(), pressed([plain(IO.KeyCode.RIGHT)]), pause()])
+    assert after.status.contains("a: int")
 si
 
 @test()

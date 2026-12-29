@@ -32,13 +32,15 @@ lists the others.
 | Ctrl-A | select everything |
 | Ctrl-C, Ctrl-X, Ctrl-V | copy, cut and paste |
 | Ctrl-Z, Ctrl-Y | undo and redo |
-| Ctrl-F | find text as you type it. Enter or F3 goes to the next match, and Shift-F3 to the previous one |
+| Ctrl-F | find text as you type it. Enter or F3 goes to the next match, and Shift-F3 to the previous one. If text in one line is selected, that's the text to find until you type something else |
+| Ctrl-R | replace text. The editor asks what to find and what to put there, and then about each place |
 | Ctrl-G | go to a line |
 | Ctrl-O | open a file, or go to one that's already open |
 | Ctrl-D or F12 | go to the declaration of the name at the cursor |
 | Ctrl-B | go back to where you were before that |
 | Ctrl-Space | complete the name at the cursor |
 | Ctrl-E or F1 | describe the name at the cursor |
+| F2 | rename what the name at the cursor stands for |
 | Ctrl-P or F8 | go to the next problem. Shift-F8 goes to the previous one |
 | Ctrl-K | open a list of actions, each with a letter that chooses it |
 | Ctrl-S | save |
@@ -49,9 +51,19 @@ If your keyboard doesn't have function keys, use Ctrl-K instead: it has the same
 Copying and pasting works inside the editor. To paste from another program, use your terminal's own paste command.
 
 If you search for text in lowercase, the editor also finds it in capitals. If the text you search for has a capital
-letter, the case has to match.
+letter, the case has to match. To find only whole names, press Ctrl-W while the bottom row asks what to find: `min` then doesn't
+match `minimum`. Press it again to go back.
 
-Tab types four spaces. If a line in the file starts with a tab when you open it, the key types a tab instead.
+When you replace text, press y to replace the selected place, n to leave it, or a to replace that one and all the rest. The editor
+starts at the cursor, and goes on from the top of the file when it reaches the end.
+
+Tab types four spaces. If a line in the file starts with a tab when you open it, the key types a tab instead. If you
+have selected something, Tab indents the selected lines. Shift-Tab unindents the selected lines. If nothing is
+selected, it unindents the line of the cursor.
+
+When you press Enter, the new line starts as far in as the one before it. In a `.ghul` file it starts one step farther in after a
+line that starts a block, such as one that ends with `is`, `then` or `=>`. When you type `si`, `fi`, `else` or another word that ends
+the block, the editor moves that line back.
 
 ## files
 
@@ -106,6 +118,11 @@ error or a warning. While the cursor is in the arguments of a call, the bottom r
 
 Ctrl-D goes to the declaration of the name at the cursor, and opens the file that it's in. If the name has several
 declarations, the editor lists them. Ctrl-B goes back. The editor doesn't open declarations in libraries.
+
+F2 renames a variable, function, type or member. Type the new name and press Enter. The compiler finds every use of it in the
+project, so other things with the same name stay as they are. The editor opens the files that change, but doesn't save them. Ctrl-Z
+undoes the change in the file that you can see. You can't rename what a library declares. The compiler doesn't check first
+whether something else already has the new name.
 
 The compiler checks each file with the unsaved text of the others that you have open. It doesn't check a file from another
 project.

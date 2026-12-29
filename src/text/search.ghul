@@ -1,0 +1,85 @@
+namespace Editing is
+    use default
+
+    /// What to find in a text. The case of letters matters only if there is a capital in it.
+    ///
+    /// - wanted: the text to find, in one line
+    /// - is_whole: whether it is found only where it isn't part of a longer name
+    class SEARCH(wanted: string public, is_whole: bool public) is
+        _is_any_case: bool
+
+        init(..) is
+            _is_any_case = wanted =~ wanted.to_lower()
+        si
+
+        /// The first place in a line at or after `from`, or -1.
+        next(line: string, from: int) -> int is
+            let content = _content(line)
+            let start mut = from
+
+            while wanted.length > 0 /\ start <= content.length do
+                let index = content.index_of(wanted, start)
+
+                if index < 0 \/ _fits(line, index) then
+                    return index
+                fi
+
+                start = index + 1
+            od
+
+            return -1
+        si
+
+        /// The last place in a line before `end`, or -1.
+        previous(line: string, end: int) -> int is
+            let result mut = -1
+
+            do
+                let index = next(line, result + 1)
+
+                if index < 0 \/ index >= end then
+                    return result
+                fi
+
+                result = index
+            od
+        si
+
+        /// Every place in a text, without those that overlap an earlier one: first from `from` to the end, and then from the start
+        /// to `from`.
+        all(text: TEXT, from: Position) -> LIST[Position] is
+            let result = LIST[Position]()
+
+            for i in 0..text.count + 1 do
+                let line = (from.line + i) % text.count
+                let start mut = if i == 0 then from.column else 0 fi
+
+                do
+                    let index = next(text[line], start)
+
+                    if index < 0 \/ (i == text.count /\ index + wanted.length > from.column) then
+                        break
+                    fi
+
+                    result.add(Position(line, index))
+                    start = index + wanted.length
+                od
+            od
+
+            return result
+        si
+
+        _content(line: string) -> string => if _is_any_case then line.to_lower() else line fi
+
+        _fits(line: string, index: int) -> bool is
+            let end = index + wanted.length
+
+            return !is_whole \/ (
+                !(Line.is_in_name(wanted[0]) /\ index > 0 /\ Line.is_in_name(line[index - 1])) /\
+                !(Line.is_in_name(wanted[wanted.length - 1]) /\ end < line.length /\ Line.is_in_name(line[end])))
+        si
+    si
+
+    /// A part of one line to replace, and the text to put there, also in one line.
+    class REPLACEMENT(from: Position public, to: Position public, inserted: string public);
+si

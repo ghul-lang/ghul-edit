@@ -7,6 +7,11 @@ namespace Editing is
     // What is being asked in the last row.
     enum Question is
         FIND,
+        // What to replace, what with, and whether to replace the one that is selected.
+        REPLACE,
+        REPLACE_WITH,
+        REPLACE_ONE,
+        RENAME,
         LINE,
         SAVE_BEFORE_QUIT,
         SAVE_OVER
@@ -87,6 +92,24 @@ namespace Editing is
         _question: Question?
         _typed: string
 
+        // Whether text is found only where it is a whole name.
+        _is_whole: bool
+
+        // What a replacement puts in, how many places are left to ask about, and how many it was done in.
+        _replacement: string
+        _left: int
+        _replaced: int
+
+        // What is being renamed: its name, and where in the file that is shown.
+        _renamed: string
+        _renamed_at: Position
+
+        // The version of the text after the last line that ends a block was moved out, that line's word, and how it started before.
+        _fitted: (version: int, word: string, indentation: string)?
+
+        // Whether that is still what the editor put there, which the next thing typed replaces.
+        _is_suggested: bool
+
         // What was last looked for, and where the cursor was before that.
         _wanted: string
         _start: Position
@@ -117,6 +140,8 @@ namespace Editing is
             _typed = ""
             _call_version = -1
             _wanted = ""
+            _replacement = ""
+            _renamed = ""
             _copied = ""
             _message = if document.is_new then NEW_FILE else "Ctrl-S saves, Ctrl-O opens, Ctrl-Q quits, Ctrl-K has more" fi
         si
@@ -445,6 +470,12 @@ namespace Editing is
 
             let all = text.to_string()
 
+            if view.is_selected /\ all |> all(c => c == '\t') then
+                // The key again before the first one was handled.
+                all |> each(_ => view.indent(_file.tab, false))
+                return
+            fi
+
             if all =~ first then
                 _type_one(first)
                 return
@@ -452,26 +483,79 @@ namespace Editing is
 
             view.insert(all, if all.length > 2 \/ all.contains('\n') then ChangeKind.OTHER else ChangeKind.TYPING fi)
 
+            _fit_block()
+
             if all.ends_with(".") /\ !all.contains('\n') /\ _can_have_member() then
                 _complete()
             fi
         si
 
         _type_one(text: string) is
-            if text =~ "\t" then
+            if text =~ "\t" /\ view.is_selected then
+                view.indent(_file.tab, false)
+            elif text =~ "\t" then
                 view.insert(_file.tab, ChangeKind.TYPING)
             elif text =~ "\n" then
-                // The new line starts as far in as this one.
-                let line = view.text[view.from.line]
-                let spaces = line |> take_while(c => c == ' ' \/ c == '\t') |> take(view.from.column) |> string()
-
-                view.insert("\n{spaces}", ChangeKind.OTHER)
+                _new_line()
             else
                 view.insert(text, ChangeKind.TYPING)
+                _fit_block()
 
                 if text =~ "." /\ _can_have_member() then
                     _complete()
                 fi
+            fi
+        si
+
+        // Starts a line as far in as this one, or farther if this one starts a block.
+        _new_line() is
+            let line = view.text[view.from.line]
+            let before = line.substring(0, view.from.column)
+            let indentation = Blocks.indentation(before)
+            let step = if COLORING.can_color(_file.path) /\ Blocks.opens(before) then _file.tab else "" fi
+
+            if !view.is_selected /\ before.length > 0 /\ indentation =~ line then
+                // Don't leave a line that has only spaces.
+                view.select(Position(view.cursor.line, 0), view.cursor)
+            fi
+
+            view.insert("\n{indentation}{step}", ChangeKind.OTHER)
+        si
+
+        // Moves a line that only has a word such as `fi` or `else` to where its block starts. If the word then turns out to be the start
+        // of a name, the line moves back.
+        _fit_block() is
+            let place = view.cursor
+            let line = view.text[place.line]
+            let word = line.trim()
+
+            if !COLORING.can_color(_file.path) \/ place.column < line.length then
+                return
+            fi
+
+            let last = _fitted
+
+            _fitted = null
+
+            if let start = Blocks.start_of(view.text, place.line, word) then
+                let old = Blocks.indentation(line)
+
+                _indent_as(Blocks.indentation(view.text[start]))
+                _fitted = (version = view.text.version, word = word, indentation = old)
+            elif last? /\ last.version == view.text.version - 1 /\ word.starts_with(last.word) /\ RENAMES.is_name(word) then
+                _indent_as(last.indentation)
+            fi
+        si
+
+        // Changes how far in the line of the cursor starts, with the cursor at its end.
+        _indent_as(indentation: string) is
+            let place = view.cursor
+            let line = view.text[place.line]
+            let old = Blocks.indentation(line)
+
+            if !(old =~ indentation) then
+                view.text.replace(Position(place.line, 0), Position(place.line, old.length), indentation, ChangeKind.OTHER)
+                view.move(Position(place.line, view.text[place.line].length), false)
             fi
         si
 
@@ -505,7 +589,9 @@ namespace Editing is
                 fi
             when IO.KeyCode.BACKSPACE then view.erase(view.before(false))
             when IO.KeyCode.DELETE then view.erase(view.after(key.control))
+            when IO.KeyCode.TAB then view.indent(_file.tab, true)
             when IO.KeyCode.F1 then _describe()
+            when IO.KeyCode.F2 then _rename()
             when IO.KeyCode.F3 then _find_next(key.shift)
             when IO.KeyCode.F8 then _next_problem(key.shift)
             when IO.KeyCode.F12 then _go_to_declaration()
@@ -526,8 +612,7 @@ namespace Editing is
             when 'd' then _go_to_declaration()
             when 'e' then _describe()
             when 'f' then
-                _start = view.from
-                _ask(Question.FIND, if view.is_selected /\ view.from.line == view.to.line then view.selected else "" fi)
+                _look_for(Question.FIND)
             when 'g' then _ask(Question.LINE, "")
             when 'k' then _list = _actions()
             when 'o' then list_files()
@@ -535,6 +620,7 @@ namespace Editing is
             when 'q' then
                 _dropped.clear()
                 _quit()
+            when 'r' then _look_for(Question.REPLACE)
             when 's' then _save()
             when 'v' then
                 if _copied.length > 0 then
@@ -561,6 +647,8 @@ namespace Editing is
             CHOICE('p', "Next problem", "Ctrl-P, F8", () => _next_problem(false)),
             CHOICE('o', "Previous problem", "Shift-F8", () => _next_problem(true)),
             CHOICE('l', "List of problems", "", () => _list_problems()),
+            CHOICE('n', "Rename", "F2", () => _rename()),
+            CHOICE('r', "Replace", "Ctrl-R", () => _look_for(Question.REPLACE)),
             CHOICE('g', "Find next", "F3", () => _find_next(false)),
             CHOICE('v', "Find previous", "Shift-F3", () => _find_next(true)),
             CHOICE('y', "Delete the next word", "Ctrl-Delete", () => view.erase(view.after(true)))
@@ -586,14 +674,20 @@ namespace Editing is
 
         _next_problem(is_backwards: bool) is
             if let analysis = _with_problems(), problem = analysis.next(view.cursor, is_backwards) then
-                view.move(analysis.place(problem), false)
+                _go_to_problem(analysis, problem)
             fi
+        si
+
+        // The message is shown until the next key, even in a call, where the status row otherwise has the parameters.
+        _go_to_problem(analysis: ANALYSIS, problem: Ghul.Repl.ANALYSIS_PROBLEM) is
+            view.jump(analysis.place(problem))
+            _message = problem.message
         si
 
         _list_problems() is
             if let analysis = _with_problems() then
                 _list = CHOICES("Problems", [
-                    CHOICE(null, "{p.start_line}: {p.message}", "", () => view.move(analysis.place(p), false))
+                    CHOICE(null, "{p.start_line}: {p.message}", "", () => _go_to_problem(analysis, p))
                     for p in analysis.problems
                 ], false)
             fi
@@ -721,7 +815,10 @@ namespace Editing is
         si
 
         // Asks where the name at the cursor is declared, and goes there.
-        _go_to_declaration() is
+        _go_to_declaration() is _ask_places(places is _show_declarations(places); si) si
+
+        // Asks where the name at the cursor is declared. The answer is dropped if the user has gone on by then.
+        _ask_places(answer: (LIST[(path: string, position: Position)]) -> void) is
             if let analysis = _to_ask() then
                 let file = _file
                 let place = view.cursor
@@ -731,7 +828,7 @@ namespace Editing is
                     DECLARATIONS.request(analysis.path, place.line + 1, place.column + 1),
                     reply is
                         if _file == file /\ view.cursor =~ place /\ view.text.version == version /\ !_list? /\ !_question? then
-                            _show_declarations(DECLARATIONS.places(reply))
+                            answer(DECLARATIONS.places(reply))
                         fi
                     si))
             fi
@@ -739,9 +836,7 @@ namespace Editing is
 
         _show_declarations(places: LIST[(path: string, position: Position)]) is
             // The project's own come before those in libraries.
-            let here = places
-                |> filter(p => (_files |> any(f => f.path =~ p.path)) \/ FOLDER.has(_folder, p.path) \/ _is_other(p.path))
-                |> LIST()
+            let here = places |> filter(p => _is_own(p.path)) |> LIST()
 
             _message = ""
 
@@ -759,12 +854,15 @@ namespace Editing is
             fi
         si
 
+        // Whether a file is one of the project's, and not a library's.
+        _is_own(path: string) -> bool => (_files |> any(f => f.path =~ path)) \/ FOLDER.has(_folder, path) \/ _is_other(path)
+
         _go_to(place: (path: string, position: Position)) is
             let from = (path = _file.path, position = view.cursor)
 
             if _show(place.path) then
                 _places.add(from)
-                view.move(place.position, false)
+                view.jump(place.position)
             fi
         si
 
@@ -780,7 +878,7 @@ namespace Editing is
             _places.remove_at(_places.count - 1)
 
             if _show(place.path) then
-                view.move(place.position, false)
+                view.jump(place.position)
             fi
         si
 
@@ -930,35 +1028,64 @@ namespace Editing is
 
         _find_next(is_backwards: bool) is
             if _wanted.length == 0 then
-                _start = view.from
-                _ask(Question.FIND, "")
+                _look_for(Question.FIND)
                 return
             fi
 
             // Both start at the selection, which is the last one found: one leaves it out, and the other is before it.
             let from = if is_backwards \/ !view.is_selected then view.from else Position(view.from.line, view.from.column + 1) fi
 
-            if !view.find(_wanted, from, is_backwards) then
+            if !view.find(_search(_wanted), from, is_backwards) then
                 _message = "\"{_wanted}\" wasn't found"
             fi
+        si
+
+        _search(wanted: string) -> SEARCH => SEARCH(wanted, _is_whole)
+
+        // Asks what to find, or what to replace. That can be what is selected.
+        _look_for(question: Question) is
+            _start = view.from
+            _ask(question, if view.is_selected /\ view.from.line == view.to.line then view.selected else "" fi)
         si
 
         _ask(question: Question, typed: string) is
             _question = question
             _typed = typed
+            _is_suggested = typed.length > 0
         si
 
         _answer(key: IO.Key) is
             let question = _question!
 
             if key.code == IO.KeyCode.ESCAPE then
+                if question == Question.REPLACE_ONE then
+                    _message = "{_replaced} replaced"
+                fi
+
                 _question = null
                 _is_quitting = false
                 return
             fi
 
             case question
-            when Question.FIND then _answer_find(key)
+            when Question.FIND, Question.REPLACE then _answer_find(key)
+            when Question.REPLACE_WITH then
+                if key.code == IO.KeyCode.ENTER then
+                    _replacement = _typed
+                    _replaced = 0
+                    _left = _search(_wanted).all(view.text, view.from).count
+                    _ask(Question.REPLACE_ONE, "")
+                else
+                    _edit_answer(key)
+                fi
+            when Question.REPLACE_ONE then _answer_replace(key)
+            when Question.RENAME then
+                if key.code == IO.KeyCode.ENTER then
+                    _question = null
+                    _rename_to(_typed)
+                else
+                    _edit_answer(key)
+                fi
             when Question.LINE then _answer_line(key)
             when Question.SAVE_BEFORE_QUIT then
                 case key.character
@@ -988,12 +1115,14 @@ namespace Editing is
         // Changes what was typed for the question. Gives whether it did.
         _edit_answer(key: IO.Key) -> bool is
             if key.code == IO.KeyCode.BACKSPACE then
-                _typed = _typed.substring(0, Line.previous(_typed, _typed.length))
+                _typed = if _is_suggested then "" else _typed.substring(0, Line.previous(_typed, _typed.length)) fi
+                _is_suggested = false
                 return true
             fi
 
             if let text = _text_of(key) /\ !(text =~ "\n") then
-                _typed = "{_typed}{text}"
+                _typed = if _is_suggested then text else "{_typed}{text}" fi
+                _is_suggested = false
                 return true
             fi
 
@@ -1001,16 +1130,24 @@ namespace Editing is
         si
 
         _answer_find(key: IO.Key) is
-            if key.code == IO.KeyCode.ENTER \/ key.code == IO.KeyCode.F3 then
+            if key.code == IO.KeyCode.ENTER /\ _question =~ Question.REPLACE then
+                _wanted = _typed
+
+                if _typed.length > 0 /\ view.find(_search(_typed), view.from, false) then
+                    _ask(Question.REPLACE_WITH, "")
+                elif _typed.length > 0 then
+                    _message = "not found"
+                fi
+            elif key.code == IO.KeyCode.ENTER \/ key.code == IO.KeyCode.F3 then
                 _wanted = _typed
                 _find_next(key.shift)
-            elif _edit_answer(key) then
+            elif _edit_answer(key) \/ _change_whole(key) then
                 // From where it started each time, so that a longer text can be found before the last one.
                 _wanted = _typed
 
                 if _typed.length == 0 then
                     view.move(_start, false)
-                elif !view.find(_typed, _start, false) then
+                elif !view.find(_search(_typed), _start, false) then
                     view.move(_start, false)
                     _message = "not found"
                 fi
@@ -1021,6 +1158,159 @@ namespace Editing is
             fi
         si
 
+        // Ctrl-W changes whether only whole names are found. Gives whether it was that key.
+        _change_whole(key: IO.Key) -> bool is
+            let result = key.code == IO.KeyCode.CHARACTER /\ key.control /\ !key.alt /\ key.character == 'w'
+
+            if result then
+                _is_whole = !_is_whole
+            fi
+
+            return result
+        si
+
+        _answer_replace(key: IO.Key) is
+            case key.character
+            when 'y', 'Y' then
+                view.insert(_replacement, ChangeKind.OTHER)
+                _replaced = _replaced + 1
+                _next_to_replace()
+            when 'n', 'N' then
+                view.move(view.to, false)
+                _next_to_replace()
+            when 'a', 'A' then
+                let places = _search(_wanted).all(view.text, view.from) |> take(_left) |> sort()
+
+                view.replace_all([REPLACEMENT(p, Position(p.line, p.column + _wanted.length), _replacement) for p in places])
+                _replaced = _replaced + _left
+                _left = 1
+                _next_to_replace()
+            else
+            esac
+        si
+
+        _next_to_replace() is
+            _left = _left - 1
+
+            if _left == 0 \/ !view.find(_search(_wanted), view.cursor, false) then
+                _question = null
+                _message = "{_replaced} replaced"
+            fi
+        si
+
+        // Asks for a new name for what is at the cursor, if it is declared in the project.
+        _rename() is
+            let line = view.text[view.cursor.line]
+            let start mut = view.cursor.column
+            let end mut = start
+
+            while start > 0 /\ Line.is_in_name(line[start - 1]) do
+                start = start - 1
+            od
+
+            while end < line.length /\ Line.is_in_name(line[end]) do
+                end = end + 1
+            od
+
+            let name = line.substring(start, end - start)
+
+            if !RENAMES.is_name(name) then
+                _message = "there isn't a name here"
+                return
+            fi
+
+            _ask_places(places is
+                if places.count == 0 then
+                    _message = "there isn't a declaration of {name}"
+                elif !(places |> all(p => _is_own(p.path))) then
+                    _message = "{name} is declared in a library"
+                else
+                    _message = ""
+                    _renamed = name
+                    _renamed_at = Position(view.cursor.line, start)
+                    _ask(Question.RENAME, name)
+                fi
+            si)
+        si
+
+        _rename_to(new_name: string) is
+            if new_name =~ _renamed then
+                return
+            elif !RENAMES.is_name(new_name) then
+                _message = "\"{new_name}\" can't be a name"
+                return
+            fi
+
+            if let analysis = _to_ask() then
+                let versions = _versions()
+
+                analysis.ask(QUERY(
+                    RENAMES.request(analysis.path, _renamed_at.line + 1, _renamed_at.column + 1, new_name),
+                    reply is
+                        if _question? \/ _list? \/ !(_versions() =~ versions) then
+                            _message = "not renamed, because you went on editing"
+                        else
+                            try
+                                _replace_in_files(RENAMES.replacements(reply))
+                            catch e: DocumentException
+                                _message = "not renamed: {e.message}"
+                            yrt
+                        fi
+                    si))
+
+                _message = "renaming"
+            fi
+        si
+
+        // Which files are open, and the version of the text of each.
+        _versions() -> string => _files |> map(f => "{f.path} {f.view.text.version}") |> join("\n")
+
+        // Puts a new name in every place that has the old one. Files that aren't open are opened. If something isn't as the analyzer
+        // had it, nothing changes.
+        _replace_in_files(all: LIST[(path: string, parts: LIST[REPLACEMENT])]) is
+            let files = LIST[OPEN_FILE]()
+
+            if all |> any(a => !_is_own(a.path)) then
+                throw DocumentException("{_renamed} is declared in a library")
+            fi
+
+            for (path, parts) in all do
+                let file = _files |> find(f => f.path =~ path) ?? _opened(path)
+
+                if !(parts |> all(p => _has_name(file.view.text, p))) then
+                    throw DocumentException("{_name_of(file)} has changed")
+                fi
+
+                files.add(file)
+            od
+
+            for (file, (_, parts)) in files |> zip(all) do
+                file.view.replace_all(parts)
+
+                if !_files.contains(file) then
+                    _files.add(file)
+                fi
+
+                if file.is_checked /\ _checks? then
+                    _checks.show(file.path, file.view.text)
+                fi
+            od
+
+            _check()
+
+            let count = all |> map(a => a.parts.count) |> sum()
+
+            _message =
+                if count == 0 then "the compiler can't rename this"
+                elif files.count == 1 then "renamed in {count} places"
+                else "renamed in {count} places in {files.count} files, which aren't saved" fi
+        si
+
+        _has_name(text: TEXT, part: REPLACEMENT) -> bool =>
+            part.from.line >= 0 /\ part.from.line < text.count /\ part.to.line == part.from.line /\
+            part.from.column >= 0 /\ part.to.column <= text[part.from.line].length /\
+            text.read(part.from, part.to) =~ _renamed
+
         _answer_line(key: IO.Key) is
             if key.code == IO.KeyCode.ENTER then
                 _question = null
@@ -1028,7 +1318,7 @@ namespace Editing is
                 let line: int mut = 0
 
                 if int.try_parse(_typed, line ref) /\ line > 0 then
-                    view.move(Position(line - 1, 0), false)
+                    view.jump(Position(line - 1, 0))
                 elif _typed.length > 0 then
                     _message = "\"{_typed}\" isn't a line number"
                 fi
@@ -1105,7 +1395,13 @@ namespace Editing is
                 let end = Drawing.end_of(_typed, max(0, columns - label.length - _message.length - 4))
                 let left = "{label}{end}"
 
-                result.add(Drawing.status(left, _message, columns))
+                let hint = if question != Question.FIND /\ question != Question.REPLACE then ""
+                    elif _is_whole then "Ctrl-W: any text"
+                    else "Ctrl-W: whole names" fi
+
+                let suggested = if _is_suggested then end.length else 0 fi
+
+                result.add(Drawing.status(left, if _message.length > 0 then _message else hint fi, columns, left.length - suggested, left.length))
                 _screen.show(result, _rows, min(Line.column_of(left, left.length), columns - 1))
             else
                 let cursor = view.cursor
@@ -1129,7 +1425,11 @@ namespace Editing is
 
         _label(question: Question) -> string =>
             case question
-            when Question.FIND then "Find: "
+            when Question.FIND then if _is_whole then "Find name: " else "Find: " fi
+            when Question.REPLACE then if _is_whole then "Replace name: " else "Replace: " fi
+            when Question.REPLACE_WITH then "Replace {_wanted} with: "
+            when Question.REPLACE_ONE then "Replace? y, n, a for all {_left} or Escape "
+            when Question.RENAME then "Rename {_renamed} to: "
             when Question.LINE then "Go to line: "
             when Question.SAVE_BEFORE_QUIT then "Save the changes to {_name_of(_file)}? y, n or Escape "
             when Question.SAVE_OVER then "Something else has changed {_name_of(_file)}. Save over it? y or n "
