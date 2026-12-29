@@ -476,3 +476,60 @@ some_things_cannot_be_renamed() is
     assert renamed([ask, pause(), typed("double\n"), pause()], null, "/library/twice.ghul")
         .contains("not renamed: twice is declared in a library")
 si
+
+save_as(name: string) -> LIST[IO.Key?] => all([pressed([control('k')]), typed("a{name}"), enter])
+
+@test()
+saving_as_another_file_leaves_the_first_one() is
+    let files = FILES([(name = "a.txt", content = "one\r\ntwo\r\n")])
+
+    files.edit("a.txt", [typed("x"), save_as("b.txt"), typed("y"), pressed([control('s')])], null)
+
+    assert files["a.txt"] =~ "one\r\ntwo\r\n"
+    assert files["b.txt"] =~ "xyone\r\ntwo\r\n"
+    assert files.status.starts_with("b.txt")
+    files.delete()
+si
+
+@test()
+the_first_file_is_still_open_without_the_changes() is
+    let files = FILES([(name = "a.txt", content = "one\n")])
+
+    files.edit("a.txt", [typed("x"), save_as("b.txt"), open("a.txt")], null)
+
+    assert files.terminal[0].contains("one") /\ !files.is_shown("xone")
+    files.delete()
+si
+
+@test()
+saving_as_a_file_that_exists_asks_first() is
+    for (answer, expected) in [("n", "old"), ("y", "xone")] do
+        let files = FILES([(name = "a.txt", content = "one"), (name = "b.txt", content = "old")])
+
+        files.edit("a.txt", [typed("x"), save_as("b.txt"), typed(answer)], null)
+
+        assert files["b.txt"] =~ expected /\ files["a.txt"] =~ "one"
+        files.delete()
+    od
+si
+
+@test()
+a_new_file_can_be_saved_as_another() is
+    let files = FILES([(name = "a.txt", content = "one")])
+
+    files.edit("new.txt", [typed("x"), save_as("b.txt")], null)
+
+    assert files["b.txt"] =~ "x" /\ !IO.File.exists(files.at("new.txt"))
+    files.delete()
+si
+
+@test()
+saving_as_a_file_that_cant_be_written_keeps_the_changes() is
+    let files = FILES([(name = "a.txt", content = "one")])
+
+    files.edit("a.txt", [typed("x"), save_as("nowhere/b.txt")], null)
+
+    assert files.is_shown("wasn't saved") /\ files.is_shown("xone")
+    assert files["a.txt"] =~ "one"
+    files.delete()
+si

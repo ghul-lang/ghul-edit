@@ -95,6 +95,9 @@ Each file keeps its own cursor and its own changes to undo, and you can copy and
 the files with unsaved changes. Ctrl-S saves only the file that you can see. When you quit, the editor asks about each file with
 unsaved changes.
 
+To save the text as another file, press Ctrl-K and then A, and type its name. The editor then shows the other file. The first file
+stays open, but without the changes that you hadn't saved.
+
 ## colors
 
 The editor shows the source in `.ghul` files in color. It uses colors for a dark background, unless your terminal sets

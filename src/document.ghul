@@ -55,6 +55,45 @@ namespace Editing is
             _bytes = bytes
         si
 
+        // Takes the text of another document, and how that marks its start and its line ends.
+        _become(content: string, has_mark: bool, is_crlf: bool) is
+            text = TEXT(content)
+            _has_mark = has_mark
+            self.is_crlf = is_crlf
+        si
+
+        /// Writes the text to another file, and gives the document for that. This document and its file stay as they are.
+        ///
+        /// - path: the other file. If it exists, this replaces what is in it
+        ///
+        /// Throws a `DocumentException` if it can't.
+        save_as(path: string) -> DOCUMENT is
+            let result = DOCUMENT(path, _system)
+
+            result._become(text.read(), _has_mark, is_crlf)
+            result.save()
+
+            return result
+        si
+
+        /// Gives the text that the file has now, or null if the file doesn't exist. The caller puts that in `text`, and calls
+        /// `mark_saved` on it.
+        ///
+        /// Throws a `DocumentException` if the file can't be read or isn't UTF-8 text.
+        read_again() -> string? is
+            let now = _read()
+
+            if !now? then
+                return null
+            fi
+
+            let result = _decode(now)
+
+            _bytes = now
+
+            return result
+        si
+
         // The text of a file's bytes, with `\n` at the end of each line. This also notes how the file marks its start and its
         // line ends, unless it isn't UTF-8 text.
         _decode(bytes: ARRAY[ubyte]) -> string is
