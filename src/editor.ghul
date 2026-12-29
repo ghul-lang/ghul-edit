@@ -89,6 +89,9 @@ namespace Editing is
         // What the program wrote that was run last, or null if that is closed.
         _panel: PANEL?
 
+        // The folder of that program.
+        _run_folder: string
+
         // The names that can complete the word that starts at a place.
         _names: CHOICES?
         _names_start: Position
@@ -151,6 +154,7 @@ namespace Editing is
             _dropped = SET[OPEN_FILE]()
             _to_open = LIST[string]()
             _typed = ""
+            _run_folder = _folder
             _call_version = -1
             _wanted = ""
             _replacement = ""
@@ -430,7 +434,7 @@ namespace Editing is
                     _command(key)
                 fi
             catch e: DocumentException
-                _message = e.message
+                _tell(e.message)
                 _is_quitting = false
             yrt
 
@@ -777,6 +781,7 @@ namespace Editing is
             let input = _read_beside(folder, INPUT)
 
             _panel = PANEL(IO.Path.get_file_name(path) ?? path, OUTPUT(_read_beside(folder, EXPECTED)), !input?)
+            _run_folder = folder
             runs.start(path, input)
         si
 
@@ -911,7 +916,7 @@ namespace Editing is
         // Goes to the first error that the compiler wrote.
         _go_to_error(output: OUTPUT) is
             if let error = output.lines |> find_map(l => ERRORS.read(l.text)) then
-                let path = IO.Path.get_full_path(IO.Path.combine(_folder, error.path))
+                let path = IO.Path.get_full_path(IO.Path.combine(_run_folder, error.path))
 
                 if IO.File.exists(path) /\ _show(path) then
                     view.jump(error.position)
@@ -1096,6 +1101,14 @@ namespace Editing is
                         fi
                     si))
             fi
+        si
+
+        // Shows a message over the text if the row at the bottom doesn't have room for it.
+        _tell(message: string) is
+            let has_room = _document.name.length + message.length + 20 < _screen.columns
+
+            _message = if has_room then message else "" fi
+            _about = if has_room then null else LIST[string]([message]) fi
         si
 
         _show_about(analysis: ANALYSIS, reply: string) is

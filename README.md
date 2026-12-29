@@ -142,9 +142,9 @@ while the program runs: type a line and press Enter. Ctrl-D ends the input. Esca
 again.
 
 If there is a file `run.expected`, the editor compares it with what the program writes to its standard output. When the program ends,
-the panel says that the output is as expected, or marks the first line that isn't.
+the panel shows that the output is as expected, or marks the first line that isn't.
 
-Ctrl with the up or down arrow, Page Up or Page Down scrolls the panel. Escape stops the program, and closes the panel if the
+Ctrl-Up, Ctrl-Down, Ctrl-Page Up and Ctrl-Page Down scroll the panel. Escape stops the program, and closes the panel if the
 program has ended. The panel keeps only the last few thousand lines, but the editor compares all of the output.
 
 ## using it in a program

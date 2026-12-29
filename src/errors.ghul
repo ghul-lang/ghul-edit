@@ -1,6 +1,9 @@
 namespace Editing is
     use default
 
+    /// Where an error is, and what is wrong.
+    class ERROR(path: string public, position: Position public, message: string public);
+
     /// Reads the errors that the compiler writes, such as `src/main.ghul: 4,5..4,17: error: a message`.
     class ERRORS is
         KIND: string static => ": error: "
@@ -8,7 +11,7 @@ namespace Editing is
         init() is si
 
         /// The place and the message of an error, or null if a line doesn't have one.
-        read(line: string) -> (path: string, position: Position, message: string)? static is
+        read(line: string) -> ERROR? static is
             let kind = line.index_of(KIND)
 
             if kind < 0 then
@@ -30,7 +33,7 @@ namespace Editing is
                 return null
             fi
 
-            return (path = place.substring(0, colon), position = Position(row - 1, column - 1), message = line.substring(kind + KIND.length))
+            return ERROR(place.substring(0, colon), Position(row - 1, column - 1), line.substring(kind + KIND.length))
         si
     si
 si
