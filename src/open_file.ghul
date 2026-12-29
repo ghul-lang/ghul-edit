@@ -45,6 +45,18 @@ namespace Editing is
             coloring = if palette? /\ COLORING.can_color(path) then COLORING(view.text, palette) else null fi
         si
 
+        /// Drops the changes that aren't saved, and loads what the file has now. Gives false if the file doesn't exist.
+        ///
+        /// Throws a `DocumentException` if it can't.
+        reload() -> bool is
+            let content = document.read_again()
+
+            view.load(content ?? "")
+            view.text.mark_saved()
+
+            return content?
+        si
+
         /// Loads the file again if another program has changed it, when it's time to look. It does nothing while the text has
         /// changes that aren't saved: then the user is asked when saving.
         ///

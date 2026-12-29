@@ -14,6 +14,9 @@ namespace Editing is
         RENAME,
         LINE,
         SAVE_BEFORE_QUIT,
+        // Which other file to save to, and whether to replace it if it exists.
+        SAVE_AS,
+        REPLACE_FILE,
         SAVE_OVER
     si
 
@@ -89,6 +92,9 @@ namespace Editing is
         // What the program wrote that was run last, or null if that is closed.
         _panel: PANEL?
 
+        // The other file to save to.
+        _save_path: string
+
         // The folder of that program.
         _run_folder: string
 
@@ -155,6 +161,7 @@ namespace Editing is
             _to_open = LIST[string]()
             _typed = ""
             _run_folder = _folder
+            _save_path = ""
             _call_version = -1
             _wanted = ""
             _replacement = ""
@@ -243,13 +250,18 @@ namespace Editing is
                 return false
             yrt
 
+            _close_details()
+
+            return true
+        si
+
+        // Closes what is about the file that was shown before, and has the compiler check the one that is shown now.
+        _close_details() is
             _names = null
             _about = null
             _call = null
             _call_version = -1
             _check()
-
-            return true
         si
 
         _opened(path: string) -> OPEN_FILE is
@@ -257,14 +269,20 @@ namespace Editing is
                 throw DocumentException(message)
             fi
 
-            let is_checked = COLORING.can_color(path) /\ (FOLDER.has(_folder, path) \/ _is_other(path))
-            let result = OPEN_FILE(DOCUMENT(path, _system), is_checked)
-
-            result.color(palette)
+            let result = _open_file(DOCUMENT(path, _system))
 
             if result.document.is_new then
                 _message = NEW_FILE
             fi
+
+            return result
+        si
+
+        _open_file(document: DOCUMENT) -> OPEN_FILE is
+            let path = document.path
+            let result = OPEN_FILE(document, COLORING.can_color(path) /\ (FOLDER.has(_folder, path) \/ _is_other(path)))
+
+            result.color(palette)
 
             return result
         si
@@ -681,6 +699,7 @@ namespace Editing is
             CHOICE('l', "List of problems", "", () => _list_problems()),
             CHOICE('n', "Rename", "F2", () => _rename()),
             CHOICE('r', "Replace", "Ctrl-R", () => _look_for(Question.REPLACE)),
+            CHOICE('a', "Save as another file", "", () => _ask(Question.SAVE_AS, _name_of(_file))),
             CHOICE('x', "Run the program", "F5", () => _run_program()),
             CHOICE('t', "Type the program's input", "F6", () => _go_to_panel()),
             CHOICE('g', "Find next", "F3", () => _find_next(false)),
@@ -780,7 +799,10 @@ namespace Editing is
             let folder = if is_project then _folder else IO.Path.get_directory_name(path) ?? "/" fi
             let input = _read_beside(folder, INPUT)
 
-            _panel = PANEL(IO.Path.get_file_name(path) ?? path, OUTPUT(_read_beside(folder, EXPECTED)), !input?)
+            // The folder is `/` for an editor that can only use one folder.
+            let name = IO.Path.get_file_name(path) ?? ""
+
+            _panel = PANEL(if name.length > 0 then name else "the program" fi, OUTPUT(_read_beside(folder, EXPECTED)), !input?)
             _run_folder = folder
             runs.start(path, input)
         si
@@ -1228,6 +1250,41 @@ namespace Editing is
             fi
         si
 
+        // Saves the text to another file, which can be one that exists.
+        _save_as(name: string) is
+            if name.length == 0 then
+                return
+            fi
+
+            _save_path = IO.Path.get_full_path(IO.Path.combine(_folder, name))
+
+            if _save_path =~ _file.path then
+                _save()
+            elif _files |> any(f => f.path =~ _save_path) then
+                _tell("{name} is open here. Choose another name")
+            elif IO.File.exists(_save_path) then
+                _ask(Question.REPLACE_FILE, "")
+            else
+                _write_as()
+            fi
+        si
+
+        // Shows the other file after that. The file that was shown before stays open, with what it has on the disk.
+        _write_as() is
+            let before = _file
+            let cursor = view.cursor
+            let document = before.document.save_as(_save_path)
+
+            _files.insert(0, _open_file(document))
+            view.jump(cursor)
+            _close_details()
+            _message = "saved"
+
+            if !before.reload() then
+                _files.remove(before)
+            fi
+        si
+
         // Quits, after it has asked about each file with changes that aren't saved. It shows the file that it asks about.
         _quit() is
             if let file = _files |> find(f => f.view.text.is_changed /\ !_dropped.contains(f)) then
@@ -1309,6 +1366,22 @@ namespace Editing is
                     _question = null
                     _dropped.add(_file)
                     _quit()
+                else
+                esac
+            when Question.SAVE_AS then
+                if key.code == IO.KeyCode.ENTER then
+                    _question = null
+                    _save_as(_typed.trim())
+                else
+                    _edit_answer(key)
+                fi
+            when Question.REPLACE_FILE then
+                case key.character
+                when 'y', 'Y' then
+                    _question = null
+                    _write_as()
+                when 'n', 'N' then
+                    _question = null
                 else
                 esac
             when Question.SAVE_OVER then
@@ -1660,6 +1733,8 @@ namespace Editing is
             when Question.RENAME then "Rename {_renamed} to: "
             when Question.LINE then "Go to line: "
             when Question.SAVE_BEFORE_QUIT then "Save the changes to {_name_of(_file)}? y, n or Escape "
+            when Question.SAVE_AS then "Save as: "
+            when Question.REPLACE_FILE then "{FOLDER.name_in(_folder, _save_path)} exists. Replace it? y or n "
             when Question.SAVE_OVER then "Something else has changed {_name_of(_file)}. Save over it? y or n "
             esac
     si
