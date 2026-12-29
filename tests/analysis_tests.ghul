@@ -25,6 +25,12 @@ class CHECKER: Editing.Analyzer is
 
     // Whether the reply to an edit leaves out an error that only `compile` finds.
     is_quick: bool public
+
+    // The places in the reply to `definition`.
+    declared: LIST[(path: string, line: int, column: int)] public
+
+    // How many times it was started.
+    starts: int
     _path: string
 
     init() is
@@ -32,6 +38,11 @@ class CHECKER: Editing.Analyzer is
         _replies = LIST[string]()
         described = "x: int"
         _path = ""
+        declared = LIST[(path: string, line: int, column: int)]()
+    si
+
+    start() is
+        starts = starts + 1
     si
 
     send(request: string) is
@@ -55,6 +66,12 @@ class CHECKER: Editing.Analyzer is
                 "{{\"kind\":\"diagnostics\",\"diagnostics\":[{{\"path\":\"{_path}\",\"start_line\":1,\"start_column\":1,\"end_line\":1,"
                 "\"end_column\":2,\"severity\":1,\"message\":\"found later\"}}],\"checked_paths\":[\"{_path}\"],\"compile_needed\":false}}")
             return
+        when "definition" then
+            let places = declared
+                |> map(p => "{{\"file\":\"{p.path}\",\"start_line\":{p.line},\"start_column\":{p.column},\"end_line\":{p.line},\"end_column\":{p.column + 1}}}")
+
+            _replies.add("{{\"kind\":\"definition\",\"locations\":[{places |> join(",")}]}}")
+            return
         when "hover" then
             _replies.add("{{\"kind\":\"hover\",\"signature\":\"{described}\",\"doc\":\"What it does.\"}}")
             return
@@ -76,12 +93,13 @@ class CHECKER: Editing.Analyzer is
         let path = Json.as_string(Json.get(file, "path")!)!
         _path = path
 
-        let lines = Json.as_string(Json.get(file, "source")!)!.split('\n')
+        let paths = [Json.as_string(Json.get(f, "path")!)! for f in files]
 
         let found = [
-            "{{\"path\":\"{path}\",\"start_line\":{i + 1},\"start_column\":{line.index_of(word) + 1},\"end_line\":{i + 1},"
+            "{{\"path\":\"{Json.as_string(Json.get(f, "path")!)!}\",\"start_line\":{i + 1},\"start_column\":{line.index_of(word) + 1},\"end_line\":{i + 1},"
             "\"end_column\":{line.index_of(word) + 4},\"severity\":{if word =~ "bad" then 1 else 2 fi},\"message\":\"this is {word}\"}}"
-            for (i, line) in lines |> index()
+            for f in files
+            for (i, line) in Json.as_string(Json.get(f, "source")!)!.split('\n') |> index()
             for word in ["bad", "odd"]
             if line.contains(word)
         ]
@@ -92,7 +110,7 @@ class CHECKER: Editing.Analyzer is
             if _has_other
         ]
 
-        _replies.add("{{\"kind\":\"diagnostics\",\"diagnostics\":[{found ++ more |> join(",")}],\"checked_paths\":[\"{path}\"],\"compile_needed\":{is_quick}}}")
+        _replies.add("{{\"kind\":\"diagnostics\",\"diagnostics\":[{found ++ more |> join(",")}],\"checked_paths\":[{paths |> map(p => "\"{p}\"") |> join(",")}],\"compile_needed\":{is_quick}}}")
     si
 
     take() -> string? is
@@ -268,10 +286,10 @@ si
 a_letter_chooses_from_the_list_of_actions() is
     let open = checked("x\nbad", CHECKER(), [pressed([control('k')])])
 
-    assert open.shown |> any(row => row.contains("C  Complete the name"))
+    assert open.shown |> any(row => row.contains("F  Open a file"))
     assert open.status.starts_with("Choose a letter")
     assert checked("x\nbad", CHECKER(), [pressed([control('k'), key_for('p')])]).status.ends_with("2:1")
-    assert checked("x\nbad", CHECKER(), [pressed([control('k'), plain(IO.KeyCode.DOWN), plain(IO.KeyCode.DOWN), plain(IO.KeyCode.ENTER)])]).status.ends_with("2:1")
+    assert checked("x\nbad", CHECKER(), [pressed([control('k')] ++ repeat(plain(IO.KeyCode.DOWN), 5) ++ [plain(IO.KeyCode.ENTER)] |> list())]).status.ends_with("2:1")
     assert checked("x\nbad", CHECKER(), [pressed([control('k'), plain(IO.KeyCode.ESCAPE)])]).status.ends_with("1:1")
 si
 

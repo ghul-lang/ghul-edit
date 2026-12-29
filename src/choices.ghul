@@ -18,6 +18,9 @@ namespace Editing is
         _all
         _is_by_start
 
+        /// Gives one more for what was typed, which comes after those that match, or null. It isn't asked while nothing is typed.
+        other: ((string) -> CHOICE?)? public
+
         /// What was typed to look for.
         typed: string
 
@@ -57,6 +60,11 @@ namespace Editing is
 
         _find() is
             shown = _all |> filter(c => _matches(c.label)) |> LIST()
+
+            if let make = other /\ typed.length > 0, more = make(typed) then
+                shown.add(more)
+            fi
+
             selected = 0
             _top = 0
         si

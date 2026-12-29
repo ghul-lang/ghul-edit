@@ -55,7 +55,9 @@ namespace Editing is
                 if !(_shown[i] =~ content[i]) then
                     // Cleared first: after a full row, the cursor can still be on its last character.
                     result.append("\u001B[{i + 1};1H\u001B[K")
-                    result.append(content[i])
+
+                    // Some terminals scroll after the last column of the last row, unless they are told not to go on to another row.
+                    result.append(if i == rows - 1 then "\u001B[?7l{content[i]}\u001B[?7h" else content[i] fi)
                     _shown[i] = content[i]
                     is_same = false
                 fi

@@ -35,4 +35,20 @@ printf 'use default\nwrite_line("{[1].cont}")\n[1]' > "$work/file.ghul"
 grep -q "member 'cont' not found" "$work/screen" || fail "the mistake wasn't shown"
 tail -n 1 "$work/file.ghul" | grep -qx '\[1\].count' || fail "the name wasn't completed"
 
+# The compiler finds a declaration in another file of the project, and Ctrl-B goes back to change the first file.
+mkdir "$work/project"
+cat > "$work/project/ghul-project.json" <<'END'
+{ "name": "p", "kind": "program", "targets": ["native"], "sources": ["*.ghul"], "dependencies": { "ghul-runtime": { "version": ">=64.0.0" } } }
+END
+printf 'twice(3)\nbad_name\n' > "$work/project/main.ghul"
+printf '\ntwice(n: int) -> int => n * 2\n' > "$work/project/twice.ghul"
+{
+    for i in $(seq 300); do if grep -q "1 problem" "$work/screen"; then break; fi; sleep 0.2; done
+    printf '\033'; sleep 0.5
+    for keys in '\004' 'x' '\023' '\002' 'y' '\023' '\021'; do printf "$keys"; sleep 0.5; done
+} | script -qfec "stty rows 12 cols 90; '$edit' '$work/project'" "$work/screen" > /dev/null
+
+[[ "$(sed -n 2p "$work/project/twice.ghul")" == "xtwice(n: int) -> int => n * 2" ]] || fail "the declaration wasn't found"
+[[ "$(head -n 1 "$work/project/main.ghul")" == "ytwice(3)" ]] || fail "the editor didn't go back"
+
 echo "passed: the editor in a real terminal"

@@ -35,8 +35,9 @@ class COMPILER(path: string): Editing.Analyzer, Ghul.Disposable is
         _work = "{_place}.edit"
         _replies = LIST[string]()
         others = []
-        Concurrency.detach(_run())
     si
+
+    start() is Concurrency.detach(_run()); si
 
     send(request: string) is
         Concurrency.detach(_send(_child!, request))
@@ -59,27 +60,16 @@ class COMPILER(path: string): Editing.Analyzer, Ghul.Disposable is
     dispose() is
         _is_disposed = true
         _child?.dispose()
+        _clean()
+    si
 
+    // Removes the files that were only for the compiler to start with.
+    _clean() is
         IO.File.delete(_place)
 
         if IO.Directory.exists(_work) then
             IO.Directory.delete(_work, true)
         fi
-    si
-
-    // The folder with the project that the file is in, or null.
-    _project: string? is
-        let folder mut = IO.Path.get_directory_name(_path)
-
-        while let f = folder do
-            if IO.File.exists(IO.Path.combine(f, Editing.FOLDER.MANIFEST)) then
-                return f
-            fi
-
-            folder = IO.Path.get_directory_name(f)
-        od
-
-        return null
     si
 
     _run() -> Concurrency.Future is
@@ -93,7 +83,7 @@ class COMPILER(path: string): Editing.Analyzer, Ghul.Disposable is
     _start() -> Concurrency.Future is
         IO.Directory.create_directory(_work)
 
-        let project = _project
+        let project = Editing.FOLDER.project_of(_path)
 
         if !project? then
             IO.File.write_all_text(IO.Path.combine(_work, Editing.FOLDER.MANIFEST), ALONE)
@@ -126,7 +116,15 @@ class COMPILER(path: string): Editing.Analyzer, Ghul.Disposable is
 
         _child = child
 
+        let is_clean mut = false
+
         while let line = (await child.output.receive_line(REPLY_LIMIT))! do
+            // It has read its arguments. So nothing is left if something else ends the editor, such as closing the terminal.
+            if !is_clean then
+                is_clean = true
+                _clean()
+            fi
+
             _replies.add(line)
         od
 

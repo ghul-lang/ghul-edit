@@ -1,0 +1,314 @@
+use default
+use IO.KeyCode
+
+// A folder with some files, in which an editor is run. The paths are from that folder.
+class FILES(files: (name: string, content: string)[]) is
+    folder: string
+    terminal: TERMINAL
+    editor: Editing.EDITOR?
+
+    init(..) is
+        folder = "{IO.Path.get_temp_file_name()}.folder"
+        terminal = TERMINAL(80, 14)
+
+        for file in files do
+            IO.Directory.create_directory(IO.Path.get_directory_name(at(file.name))!)
+            IO.File.write_all_text(at(file.name), file.content)
+        od
+    si
+
+    at(name: string) -> string => IO.Path.combine(folder, name)
+    [name: string]: string => IO.File.read_all_text(at(name))
+
+    edit(name: string, keys: LIST[IO.Key?][], analyzer: Editing.Analyzer?) is edit(name, keys, analyzer, false); si
+
+    edit(name: string, keys: LIST[IO.Key?][], analyzer: Editing.Analyzer?, is_folder: bool) is
+        let place = PLACE()
+
+        place.columns = terminal.columns
+        place.rows = terminal.rows
+
+        let made = Editing.EDITOR(Editing.DOCUMENT(at(name), place), PRESSED(all(([pause()] ++ keys) |> list()), () is si), place, text => terminal.write(text))
+
+        made.analyzer = analyzer
+
+        if is_folder then
+            made.list_files()
+        fi
+
+        editor = made
+        made.run()
+        assert !terminal.is_wrong else "the terminal was given something wrong"
+    si
+
+    status: string => terminal[terminal.rows - 1].replace("[", "").replace("]", "")
+    is_shown(text: string) -> bool => 0..terminal.rows |> any(i => terminal[i].replace("[", "").replace("]", "").contains(text))
+    delete() is IO.Directory.delete(folder, true); si
+si
+
+open_list: LIST[IO.Key?] => pressed([control('o')])
+enter: LIST[IO.Key?] => pressed([plain(KeyCode.ENTER)])
+
+// Opens a file by typing part of its name.
+open(text: string) -> LIST[IO.Key?] => all([open_list, typed(text), enter])
+
+project() -> FILES => FILES([
+    (name = "ghul-project.json", content = "{{}}"),
+    (name = "main.ghul", content = "main one\n"),
+    (name = "part/face.ghul", content = "face\n    two\n"),
+    (name = "notes.txt", content = "notes\n"),
+    (name = ".hidden", content = "hidden"),
+    (name = "out/built.ghul", content = "built"),
+    (name = "other/ghul-project.json", content = "{{}}"),
+    (name = "other/apart.ghul", content = "apart\n")
+])
+
+@test()
+the_list_has_the_files_of_the_project() is
+    let files = project()
+
+    files.edit("part/face.ghul", [open_list], null)
+
+    assert files.terminal[9].contains("ghul-project.json")
+    assert files.terminal[10].contains("main.ghul")
+    assert files.terminal[11].contains("notes.txt")
+    assert files.terminal[12].contains("part/face.ghul") /\ files.terminal[12].contains("open")
+    assert !files.is_shown("hidden") /\ !files.is_shown("built") /\ !files.is_shown("apart")
+    files.delete()
+si
+
+@test()
+typing_part_of_a_name_opens_a_file_and_enter_goes_back() is
+    let files = project()
+
+    files.edit("main.ghul", [open("face"), typed("x")], null)
+    assert files.terminal[0] =~ "xface" /\ files.status.starts_with("part/face.ghul *")
+
+    files.edit("main.ghul", [pressed([plain(KeyCode.END)]), open("face"), open_list, enter], null)
+    assert files.terminal[0] =~ "main one" /\ files.status.ends_with("1:9")
+
+    // Twice is where it started.
+    files.edit("main.ghul", [open("face"), open_list, enter, open_list, enter], null)
+    assert files.status.starts_with("part/face.ghul")
+
+    files.delete()
+si
+
+@test()
+the_last_used_file_is_first() is
+    let files = project()
+
+    files.edit("main.ghul", [open("face"), open("notes"), open_list], null)
+
+    let rows = 0..files.terminal.rows |> map(i => files.terminal[i]) |> filter(r => r.contains("  open")) |> LIST()
+
+    assert rows.count == 3
+    assert rows[0].contains("part/face") /\ rows[1].contains("main") /\ rows[2].contains("notes")
+    files.delete()
+si
+
+@test()
+each_file_keeps_its_cursor_and_its_undo_and_text_is_copied_between_them() is
+    let files = project()
+
+    files.edit("main.ghul", [
+        typed("x"), pressed([shift(KeyCode.END), control('c')]), open("face"), pressed([control('v')]), save,
+        open_list, enter, pressed([control('z')]), save], null)
+
+    assert files["part/face.ghul"] =~ "main oneface\n    two\n"
+    assert files["main.ghul"] =~ "main one\n"
+    files.delete()
+si
+
+@test()
+quitting_asks_about_each_file_that_is_not_saved() is
+    let change = all([typed("1"), open("face"), typed("2"), open("notes"), typed("3"), pressed([control('q')])])
+    let files = project()
+
+    files.edit("main.ghul", [change], null)
+    assert files.status.starts_with("Save the changes to notes.txt?")
+
+    files.edit("main.ghul", [change, typed("yny")], null)
+    assert files["notes.txt"] =~ "3notes\n" /\ files["part/face.ghul"] =~ "face\n    two\n" /\ files["main.ghul"] =~ "1main one\n"
+
+    // Escape goes on editing, and then it asks about all of them again.
+    files.edit("main.ghul", [change, typed("n"), pressed([plain(KeyCode.ESCAPE), control('q')])], null)
+    assert files.status.starts_with("Save the changes to part/face.ghul?")
+    files.edit("main.ghul", [change, typed("n"), pressed([plain(KeyCode.ESCAPE), control('q')]), typed("nn")], null)
+    assert files.status.starts_with("Save the changes to main.ghul?")
+    files.delete()
+si
+
+@test()
+a_name_that_is_not_there_is_a_new_file() is
+    let files = project()
+
+    files.edit("main.ghul", [open_list, typed("part/new.ghul")], null)
+    assert files.terminal[12].contains("part/new.ghul") /\ files.terminal[12].contains("new file")
+
+    files.edit("main.ghul", [open("part/new.ghul"), typed("text"), save], null)
+    assert files["part/new.ghul"] =~ "text"
+
+    // A file of another project can be opened too, by its path.
+    files.edit("main.ghul", [open("other/apart.ghul")], null)
+    assert files.terminal[0] =~ "apart"
+
+    // There isn't a second choice for a file that is open.
+    files.edit("main.ghul", [open_list, typed("main.ghul")], null)
+    assert !files.is_shown("new file")
+    files.delete()
+si
+
+@test()
+a_file_that_is_not_text_is_not_opened() is
+    let files = project()
+
+    IO.File.write_all_bytes(files.at("data"), [0xFF`ub, 0xFE`ub] |> ARRAY())
+    files.edit("main.ghul", [open("data")], null)
+
+    assert files.status.contains("isn't UTF-8 text")
+    assert files.terminal[0] =~ "main one"
+    files.delete()
+si
+
+@test()
+a_folder_starts_with_the_list() is
+    let files = project()
+
+    assert Editing.FOLDER.first_in(files.folder)! =~ files.at("main.ghul")
+    files.edit("main.ghul", [], null, true)
+    assert files.status.starts_with("Open: ")
+    files.delete()
+si
+
+@test()
+files_are_checked_with_the_unsaved_text_of_the_others() is
+    let files = project()
+    let checker = CHECKER()
+
+    files.edit("main.ghul", [typed("bad"), pause(), open("face"), pause(), typed("odd"), pause()], checker)
+
+    assert files.status.contains("this is odd") /\ files.status.contains("1 problem ")
+    assert checker.requests |> any(r => r.contains("badmain one"))
+
+    // Only what has changed is sent.
+    assert !checker.requests[checker.requests.count - 1].contains("badmain")
+    files.edit("main.ghul", [typed("bad"), pause(), open("face"), pause(), open_list, enter, pause()], CHECKER())
+    assert files.status.contains("this is bad")
+    files.delete()
+si
+
+@test()
+files_that_are_programs_of_their_own_are_checked_one_at_a_time() is
+    let files = FILES([(name = "a.ghul", content = "bad a"), (name = "b.ghul", content = "bad b")])
+    let checker = CHECKER()
+
+    checker.is_guess = true
+    checker.more_errors = 1
+    files.edit("a.ghul", [pause(), open("b.ghul"), pause(), open_list, enter, pause()], checker)
+
+    let edits = checker.requests |> filter(r => r.contains("\"edit\"")) |> LIST()
+    let last = edits[edits.count - 1]
+
+    assert last.contains("bad a") /\ last.contains("\"source\":\"\"") /\ !last.contains("bad b")
+    assert files.status.contains("1 problem ")
+    files.delete()
+si
+
+@test()
+files_outside_the_project_are_not_checked() is
+    let files = project()
+    let checker = CHECKER()
+
+    files.edit("main.ghul", [open("other/apart.ghul"), pause(), pressed([control('p')])], checker)
+    assert files.status.contains("the compiler doesn't check this file")
+    assert !(checker.requests |> any(r => r.contains("apart")))
+
+    // The analyzer starts with the first file that can be checked.
+    let late = CHECKER()
+
+    files.edit("notes.txt", [pause()], late)
+    assert late.starts == 0
+    files.edit("notes.txt", [open("main"), typed("bad"), pause()], late)
+    assert late.starts == 1 /\ files.status.contains("this is bad")
+    files.delete()
+si
+
+@test()
+a_declaration_is_shown_and_the_way_back() is
+    let files = project()
+    let checker = CHECKER()
+
+    checker.declared.add((path = files.at("part/face.ghul"), line = 2, column = 5))
+    files.edit("main.ghul", [pressed([plain(KeyCode.RIGHT), control('d')]), pause()], checker)
+    assert files.status.starts_with("part/face.ghul") /\ files.status.ends_with("2:5")
+
+    files.edit("main.ghul", [pressed([plain(KeyCode.RIGHT), plain(KeyCode.F12)]), pause(), pressed([control('b')])], another(checker))
+    assert files.status.starts_with("main.ghul") /\ files.status.ends_with("1:2")
+
+    files.edit("main.ghul", [pressed([control('b')])], CHECKER())
+    assert files.status.contains("there isn't a place to go back to")
+    files.delete()
+si
+
+// A checker that hasn't started, with the same declarations.
+another(checker: CHECKER) -> CHECKER is
+    let result = CHECKER()
+
+    result.declared = checker.declared
+
+    return result
+si
+
+@test()
+several_declarations_are_listed_and_a_library_is_only_named() is
+    let files = project()
+    let checker = CHECKER()
+
+    checker.declared.add((path = files.at("part/face.ghul"), line = 2, column = 5))
+    checker.declared.add((path = files.at("main.ghul"), line = 1, column = 6))
+    checker.declared.add((path = "/library/file.ghul", line = 1, column = 1))
+    files.edit("main.ghul", [pressed([control('d')]), pause()], checker)
+    assert files.status.starts_with("Declarations: ")
+    assert files.is_shown("part/face.ghul:2") /\ files.is_shown("main.ghul:1") /\ !files.is_shown("library")
+
+    files.edit("main.ghul", [pressed([control('d')]), pause(), typed("main"), enter], another(checker))
+    assert files.status.ends_with("1:6")
+
+    let library = CHECKER()
+
+    library.declared.add((path = "/library/file.ghul", line = 1, column = 1))
+    files.edit("main.ghul", [pressed([control('d')]), pause()], library)
+    assert files.status.contains("this is declared in a library")
+
+    files.edit("main.ghul", [pressed([control('d')]), pause()], CHECKER())
+    assert files.status.contains("there isn't a declaration to go to")
+    files.delete()
+si
+
+@test()
+a_reply_about_another_file_is_dropped() is
+    let files = project()
+    let checker = CHECKER()
+
+    checker.declared.add((path = files.at("part/face.ghul"), line = 2, column = 5))
+
+    // The other file is shown before the reply is read.
+    let keys = pasted("notes\n")
+
+    keys.insert(0, control('o'))
+    keys.insert(0, control('d'))
+    files.edit("main.ghul", [keys, pause()], checker)
+    assert files.status.starts_with("notes.txt")
+    files.delete()
+si
+
+@test()
+the_status_row_is_as_wide_as_the_screen() is
+    let files = project()
+
+    files.edit("main.ghul", [], null)
+    assert files.terminal[13].ends_with("1]")
+    assert files.status.length == 80
+    files.delete()
+si
