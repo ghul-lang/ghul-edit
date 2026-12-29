@@ -14,6 +14,7 @@ namespace Editing is
         RENAME,
         LINE,
         SAVE_BEFORE_QUIT,
+        SAVE_BEFORE_CLOSE,
         // Which other file to save to, and whether to replace it if it exists.
         SAVE_AS,
         REPLACE_FILE,
@@ -144,9 +145,14 @@ namespace Editing is
         _start: Position
 
         _copied: string
+
+        // Whether that is a line that was copied without selecting it.
+        _is_line: bool
+
         _message: string
 
-        _is_quitting: bool
+        // What to do after the file is saved: quit, or close the file.
+        _after_save: (() -> void)?
         _is_done: bool
 
         // Whether the left button was pressed in the text, and is still down.
@@ -211,7 +217,7 @@ namespace Editing is
                 _list = null
                 _names = null
                 _question = null
-                _is_quitting = false
+                _after_save = null
                 _message = ""
 
                 if IO.Directory.exists(path) then
@@ -555,7 +561,7 @@ namespace Editing is
                 fi
             catch e: DocumentException
                 _tell(e.message)
-                _is_quitting = false
+                _after_save = null
             yrt
 
             _filter_names()
@@ -730,7 +736,11 @@ namespace Editing is
                     view.move(view.after(key.control), key.shift)
                 fi
             when IO.KeyCode.HOME then
-                view.move(Position(if key.control then 0 else view.cursor.line fi, 0), key.shift)
+                if key.control then
+                    view.move(Position(0, 0), key.shift)
+                else
+                    view.move_to_start(key.shift)
+                fi
             when IO.KeyCode.END then
                 if key.control then
                     view.move(view.text.end, key.shift)
@@ -746,7 +756,12 @@ namespace Editing is
             when IO.KeyCode.F5 then _run_program()
             when IO.KeyCode.F6 then _go_to_panel()
             when IO.KeyCode.F8 then _next_problem(key.shift)
-            when IO.KeyCode.F12 then _go_to_declaration()
+            when IO.KeyCode.F12 then
+                if key.shift then
+                    _find_uses()
+                else
+                    _go_to_declaration()
+                fi
             when IO.KeyCode.CHARACTER then
                 if key.control /\ !key.alt then
                     _control(key.character)
@@ -774,17 +789,28 @@ namespace Editing is
                 _quit()
             when 'r' then _look_for(Question.REPLACE)
             when 's' then _save()
+            when 'u' then _find_uses()
             when 'v' then
-                if _copied.length > 0 then
+                if _is_line /\ !view.is_selected then
+                    view.insert_lines(_copied)
+                elif _copied.length > 0 then
                     view.insert(_copied, ChangeKind.OTHER)
                 fi
+            when 'w' then _close()
             when 'x' then
+                _copy()
+
                 if view.is_selected then
-                    _copy()
                     view.insert("", ChangeKind.OTHER)
+                else
+                    view.erase_line()
                 fi
             when 'y' then _changed(view.text.redo(), "there isn't a change to redo")
             when 'z' then _changed(view.text.undo(), "there isn't a change to undo")
+            when ']' then _go_to_match()
+            when '_', '/' then
+                // A terminal sends the same for both.
+                _comment()
             else
             esac
         si
@@ -793,6 +819,7 @@ namespace Editing is
         _actions() -> CHOICES => CHOICES("Choose a letter", [
             CHOICE('f', "Open a file", "Ctrl-O", () => list_files()),
             CHOICE('d', "Go to the declaration", "Ctrl-D, F12", () => _go_to_declaration()),
+            CHOICE('u', "Uses of the name", "Ctrl-U, Shift-F12", () => _find_uses()),
             CHOICE('b', "Go back", "Ctrl-B", () => _go_back()),
             CHOICE('c', "Complete the name", "Ctrl-Space", () => _complete()),
             CHOICE('e', "Describe the name", "Ctrl-E, F1", () => _describe()),
@@ -800,8 +827,12 @@ namespace Editing is
             CHOICE('o', "Previous problem", "Shift-F8", () => _next_problem(true)),
             CHOICE('l', "List of problems", "", () => _list_problems()),
             CHOICE('n', "Rename", "F2", () => _rename()),
+            CHOICE('i', "Format the file", "", () => _format()),
+            CHOICE('h', "Comment or uncomment", "Ctrl-/", () => _comment()),
+            CHOICE('m', "Go to the matching end", "Ctrl-]", () => _go_to_match()),
             CHOICE('r', "Replace", "Ctrl-R", () => _look_for(Question.REPLACE)),
             CHOICE('a', "Save as another file", "", () => _ask(Question.SAVE_AS, _name_of(_file))),
+            CHOICE('w', "Close the file", "Ctrl-W", () => _close()),
             CHOICE('x', "Run the program", "F5", () => _run_program()),
             CHOICE('t', "Type the program's input", "F6", () => _go_to_panel()),
             CHOICE('g', "Find next", "F3", () => _find_next(false)),
@@ -992,8 +1023,8 @@ namespace Editing is
             elif key.control /\ key.character == 'd' then
                 runner?.end_input()
                 panel.has_keys = false
-            elif key.control /\ key.character == 'v' /\ !_copied.contains('\n') then
-                panel.typed = "{panel.typed}{_copied}"
+            elif key.control /\ key.character == 'v' /\ !_copied.trim_end(['\n']).contains('\n') then
+                panel.typed = "{panel.typed}{_copied.trim_end(['\n'])}"
             elif _scroll_panel(panel, key.code) then
                 // It only scrolls.
             elif let text = _text_of(key) then
@@ -1145,21 +1176,168 @@ namespace Editing is
         // Asks where the name at the cursor is declared, and goes there.
         _go_to_declaration() is _ask_places(places is _show_declarations(places); si) si
 
-        // Asks where the name at the cursor is declared. The answer is dropped if the user has gone on by then.
+        // Asks where the name at the cursor is declared.
         _ask_places(answer: (LIST[(path: string, position: Position)]) -> void) is
             if let analysis = _to_ask() then
-                let file = _file
-                let place = view.cursor
-                let version = view.text.version
-
-                analysis.ask(QUERY(
-                    DECLARATIONS.request(analysis.path, place.line + 1, place.column + 1),
-                    reply is
-                        if _file == file /\ view.cursor =~ place /\ view.text.version == version /\ !_list? /\ !_question? then
-                            answer(DECLARATIONS.places(reply))
-                        fi
-                    si))
+                _ask_here(
+                    analysis,
+                    DECLARATIONS.request(analysis.path, view.cursor.line + 1, view.cursor.column + 1),
+                    reply is answer(DECLARATIONS.places(reply)); si)
             fi
+        si
+
+        // Asks something about the place of the cursor. The answer is dropped if the user has gone on by then.
+        _ask_here(analysis: ANALYSIS, request: string, answer: (string) -> void) is
+            let file = _file
+            let place = view.cursor
+            let version = view.text.version
+
+            analysis.ask(QUERY(
+                request,
+                reply is
+                    if _file == file /\ view.cursor =~ place /\ view.text.version == version /\ !_list? /\ !_question? then
+                        answer(reply)
+                    fi
+                si))
+        si
+
+        // Lists where the project uses what the name at the cursor stands for.
+        _find_uses() is
+            let name = _name_at_cursor().name
+
+            if name.length == 0 then
+                _message = "there isn't a name here"
+                return
+            fi
+
+            if let analysis = _to_ask() then
+                _ask_here(
+                    analysis,
+                    DECLARATIONS.uses_request(analysis.path, view.cursor.line + 1, view.cursor.column + 1),
+                    reply is _show_uses(name, DECLARATIONS.uses(reply)); si)
+
+                _message = "looking for the uses of {name}"
+            fi
+        si
+
+        _show_uses(name: string, places: LIST[(path: string, position: Position)]) is
+            let here = places |> filter(p => _is_own(p.path)) |> LIST()
+
+            _message = ""
+
+            if here.count == 0 then
+                _message = "there aren't any uses of {name}"
+                return
+            fi
+
+            let sources = MAP[string, TEXT]()
+
+            for place in here do
+                if !sources.contains_key(place.path) then
+                    sources[place.path] = _text_at(place.path)
+                fi
+            od
+
+            let shown = (place: (path: string, position: Position)) is
+                let source = sources[place.path]
+                let line = if place.position.line < source.count then source[place.position.line].trim() else "" fi
+
+                return "{FOLDER.name_in(_folder, place.path)}:{place.position.line + 1}: {line}"
+            si
+
+            _list = CHOICES("{here.count} {if here.count == 1 then "use" else "uses" fi} of {name}", [
+                CHOICE(null, shown(p), "", () => _go_to(p))
+                for p in here
+            ], false)
+        si
+
+        // The text of a file, which doesn't have to be open. It is empty if the file can't be read.
+        _text_at(path: string) -> TEXT is
+            if let file = _files |> find(f => f.path =~ path) then
+                return file.view.text
+            fi
+
+            return TEXT(_content_of(path))
+        si
+
+        _content_of(path: string) -> string is
+            try
+                return if IO.File.exists(path) then IO.File.read_all_text(path).replace("\r\n", "\n") else "" fi
+            catch e: Ghul.Exception
+                return ""
+            yrt
+        si
+
+        // Has the compiler format the file. It doesn't change a file with a syntax error.
+        _format() is
+            if let analysis = _to_ask() then
+                let source = view.text.read()
+
+                _ask_here(
+                    analysis,
+                    FORMATTING.request(analysis.path, source),
+                    reply is
+                        let text = FORMATTING.text(reply)
+
+                        if !text? then
+                            _message = "the compiler can't format this file"
+                        elif text !~ source then
+                            view.load_formatted(text)
+                            _message = "formatted"
+                        elif analysis.problems |> any(p => p.severity == 1) then
+                            _message = "not formatted: is there a syntax error?"
+                        else
+                            _message = "the file is formatted already"
+                        fi
+                    si)
+
+                _message = "formatting"
+            fi
+        si
+
+        _comment() is
+            if let mark = Blocks.comment_mark(_file.path) then
+                view.comment(mark)
+            else
+                _message = "the editor doesn't know how to write a comment in this file"
+            fi
+        si
+
+        _go_to_match() is
+            if let place = Blocks.match(view.text, view.cursor, COLORING.can_color(_file.path)) then
+                view.jump(place)
+            else
+                _message = "there isn't a bracket or a block here that has another end"
+            fi
+        si
+
+        // Closes the file that is shown, after it has asked about changes that aren't saved. The one that was shown before it is shown
+        // again. If it is the only one, this quits.
+        _close() is
+            if _files.count == 1 then
+                _dropped.clear()
+                _quit()
+            elif view.text.is_changed then
+                _ask(Question.SAVE_BEFORE_CLOSE, "")
+            else
+                _drop_file()
+            fi
+        si
+
+        // Closes the file that is shown, without its changes.
+        _drop_file() is
+            let file = _file
+            let name = _name_of(file)
+
+            _files.remove(file)
+            _dropped.remove(file)
+
+            if file.is_checked then
+                _checks?.close(file.path, _content_of(file.path))
+            fi
+
+            _close_details()
+            _message = "{name} is closed"
         si
 
         _show_declarations(places: LIST[(path: string, position: Position)]) is
@@ -1321,8 +1499,11 @@ namespace Editing is
         si
 
         _copy() is
-            if view.is_selected then
-                _copied = view.selected
+            let copied = if view.is_selected then view.selected else view.whole_line fi
+
+            if copied.length > 0 then
+                _is_line = !view.is_selected
+                _copied = copied
             fi
         si
 
@@ -1346,9 +1527,9 @@ namespace Editing is
             _document.save()
             _message = "saved"
 
-            if _is_quitting then
-                _is_quitting = false
-                _quit()
+            if let next = _after_save then
+                _after_save = null
+                next()
             fi
         si
 
@@ -1434,7 +1615,7 @@ namespace Editing is
                 fi
 
                 _question = null
-                _is_quitting = false
+                _after_save = null
                 return
             fi
 
@@ -1462,12 +1643,23 @@ namespace Editing is
                 case key.character
                 when 'y', 'Y' then
                     _question = null
-                    _is_quitting = true
+                    _after_save = () => _quit()
                     _save()
                 when 'n', 'N' then
                     _question = null
                     _dropped.add(_file)
                     _quit()
+                else
+                esac
+            when Question.SAVE_BEFORE_CLOSE then
+                case key.character
+                when 'y', 'Y' then
+                    _question = null
+                    _after_save = () => _drop_file()
+                    _save()
+                when 'n', 'N' then
+                    _question = null
+                    _drop_file()
                 else
                 esac
             when Question.SAVE_AS then
@@ -1493,7 +1685,7 @@ namespace Editing is
                     _write()
                 when 'n', 'N' then
                     _question = null
-                    _is_quitting = false
+                    _after_save = null
                 else
                 esac
             esac
@@ -1585,8 +1777,8 @@ namespace Editing is
             fi
         si
 
-        // Asks for a new name for what is at the cursor, if it is declared in the project.
-        _rename() is
+        // The name at the cursor and the column that it starts at. The name is empty if there isn't one.
+        _name_at_cursor() -> (name: string, start: int) is
             let line = view.text[view.cursor.line]
             let start mut = view.cursor.column
             let end mut = start
@@ -1601,7 +1793,14 @@ namespace Editing is
 
             let name = line.substring(start, end - start)
 
-            if !RENAMES.is_name(name) then
+            return (name = if RENAMES.is_name(name) then name else "" fi, start = start)
+        si
+
+        // Asks for a new name for what is at the cursor, if it is declared in the project.
+        _rename() is
+            let (name, start) = _name_at_cursor()
+
+            if name.length == 0 then
                 _message = "there isn't a name here"
                 return
             fi
@@ -1838,7 +2037,7 @@ namespace Editing is
             when Question.REPLACE_ONE then "Replace? y, n, a for all {_left} or Escape "
             when Question.RENAME then "Rename {_renamed} to: "
             when Question.LINE then "Go to line: "
-            when Question.SAVE_BEFORE_QUIT then "Save the changes to {_name_of(_file)}? y, n or Escape "
+            when Question.SAVE_BEFORE_QUIT, Question.SAVE_BEFORE_CLOSE then "Save the changes to {_name_of(_file)}? y, n or Escape "
             when Question.SAVE_AS then "Save as: "
             when Question.REPLACE_FILE then "{FOLDER.name_in(_folder, _save_path)} exists. Replace it? y or n "
             when Question.SAVE_OVER then "Something else has changed {_name_of(_file)}. Save over it? y or n "

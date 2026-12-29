@@ -81,6 +81,22 @@ printf '\ntwice(n: int) -> int => n * 2\n' > "$work/project/twice.ghul"
 [[ "$(sed -n 2p "$work/project/twice.ghul")" == "double(n: int) -> int => n * 2" ]] || fail "the declaration wasn't renamed"
 [[ "$(head -n 2 "$work/project/main.ghul" | tr '\n' '|')" == "double(3) // twice|double(4)|" ]] || fail "the uses weren't renamed"
 
+# The compiler finds the uses in both files, and formats the file. The spaces show that it did.
+printf 'twice(3)\nbad_name\n' > "$work/project/main.ghul"
+printf '\ntwice(n: int) -> int => n * 2\nother() -> int   =>   twice(4)\n' > "$work/project/twice.ghul"
+{
+    for i in $(seq 300); do if grep -q "1 problem" "$work/screen"; then break; fi; sleep 0.2; done
+    printf '\033'; sleep 0.5
+    printf '\025'
+    for i in $(seq 100); do if grep -q "2 uses of twice" "$work/screen"; then break; fi; sleep 0.2; done
+    printf 'other\r'; sleep 0.5; printf '\013i'
+    for i in $(seq 100); do if grep -q "  formatted" "$work/screen"; then break; fi; sleep 0.2; done
+    for keys in '\023' '\027' '\027'; do printf "$keys"; sleep 0.5; done
+} | script -qfec "stty rows 12 cols 90; '$edit' '$work/project'" "$work/screen" > /dev/null
+
+grep -q "2 uses of twice" "$work/screen" || fail "the uses weren't found"
+grep -qx "other() -> int => twice(4)" "$work/project/twice.ghul" || fail "the file wasn't formatted"
+
 # F5 saves, compiles and runs the program, which reads what is typed. Its output is as expected.
 mkdir "$work/runs"
 printf 'use default\nwrite_line("name?")\nwrite_line("hello {IO.Std.read_line()}")\n' > "$work/runs/a.ghul"
