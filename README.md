@@ -18,7 +18,8 @@ This writes `command/out/native/edit`, which you can copy to a directory in your
 edit notes.txt
 ```
 
-If the file doesn't exist, the editor creates it when you save.
+If the file doesn't exist, the editor creates it when you save. If you name a directory, the editor opens a file in it and
+lists the others.
 
 ## keys
 
@@ -33,6 +34,9 @@ If the file doesn't exist, the editor creates it when you save.
 | Ctrl-Z, Ctrl-Y | undo and redo |
 | Ctrl-F | find text as you type it. Enter or F3 goes to the next match, and Shift-F3 to the previous one |
 | Ctrl-G | go to a line |
+| Ctrl-O | open a file, or go to one that's already open |
+| Ctrl-D or F12 | go to the declaration of the name at the cursor |
+| Ctrl-B | go back to where you were before that |
 | Ctrl-Space | complete the name at the cursor |
 | Ctrl-E or F1 | describe the name at the cursor |
 | Ctrl-P or F8 | go to the next problem. Shift-F8 goes to the previous one |
@@ -61,6 +65,22 @@ you have unsaved changes, the editor keeps your text, and asks before it saves o
 
 A control character in the file is shown as `·`.
 
+## working on several files
+
+Press Ctrl-O to list the files of the project. The ones that you have open come first, with the last one that you used at
+the top. To shorten the list, type part of a name. To open a file, choose it with the arrows and press Enter. To switch
+between two files, press Ctrl-O and then Enter.
+
+If you type a path that isn't in the list, Enter opens that file. If the file doesn't exist, the editor creates it when you
+save.
+
+The project is the nearest directory above the first file that has a `ghul-project.json`. If there isn't one, it's the first
+file's own directory. The list leaves out hidden files, directories named `out`, and other projects.
+
+Each file keeps its own cursor and its own changes to undo, and you can copy and paste between files. In the list, `*` marks
+the files with unsaved changes. Ctrl-S saves only the file that you can see. When you quit, the editor asks about each file with
+unsaved changes.
+
 ## colors
 
 The editor shows the source in `.ghul` files in color. It uses colors for a dark background, unless your terminal sets
@@ -83,6 +103,12 @@ list. To choose a name, use the arrows, then press Enter or Tab. Escape closes t
 
 Ctrl-E shows the declaration and the documentation of the name at the cursor, and the whole message if the line has an
 error or a warning. While the cursor is in the arguments of a call, the bottom row shows the function's parameters.
+
+Ctrl-D goes to the declaration of the name at the cursor, and opens the file that it's in. If the name has several
+declarations, the editor lists them. Ctrl-B goes back. The editor doesn't open declarations in libraries.
+
+The compiler checks each file with the unsaved text of the others that you have open. It doesn't check a file from another
+project.
 
 The editor uses the compiler that `ghul build` uses. If it can't find the `ghul` command, it shows a message, and
 you can edit the file without the checks.

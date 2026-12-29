@@ -14,7 +14,7 @@ namespace Editing is
 
     /// The editor: what each key does, and what the screen has.
     ///
-    /// - document: the file to edit
+    /// - document: the first file to edit. The user can open others, first of all those of the same project
     /// - keys: where keys come from
     /// - system: what the editor needs of the system
     /// - write: writes text to the terminal
@@ -25,20 +25,32 @@ namespace Editing is
         // How long to wait for a key at a time while the analyzer is to reply.
         REPLY_WAIT: int static => 10
 
-        // How long to wait before looking again whether another program has changed the file, in milliseconds. It is longer for a
-        // file that takes long to read: at most a hundredth of the time goes to that.
-        FILE_WAIT: long static => 1000L
+        NEW_FILE: string static => "new file"
 
         // A key that comes this soon after Enter was pasted, not typed.
         PASTE_WAIT: int static => 15
 
-        _document
         _keys
         _system
         _screen: SCREEN
 
-        /// The cursor, the selection and what is shown.
-        view: VIEW
+        // The files that are open. The first is the one that is shown, and then the one that was shown before it, and so on.
+        _files: LIST[OPEN_FILE]
+
+        // The folder of the project that the first file is in, or that file's own.
+        _folder: string
+
+        // Where the cursor was each time before it went to a declaration.
+        _places: LIST[(path: string, position: Position)]
+
+        // The files whose changes the user doesn't want to save, while quitting.
+        _dropped: SET[OPEN_FILE]
+
+        _file: OPEN_FILE => _files[0]
+        _document: DOCUMENT => _file.document
+
+        /// The cursor, the selection and what is shown, in the file that is shown.
+        view: VIEW => _file.view
 
         /// The colors for ghūl source, or null for none. Set it before `run`.
         palette: Ghul.Cli.Repl.PALETTE? public
@@ -46,8 +58,11 @@ namespace Editing is
         /// The compiler's analyzer, or null if there isn't one. Set it before `run`.
         analyzer: Analyzer? public
 
-        _coloring: COLORING?
-        _analysis: ANALYSIS?
+        // What the compiler says about the files that it checks, or null while none of those has been opened.
+        _checks: ANALYSIS?
+
+        // The same, but null if the compiler doesn't check the file that is shown.
+        _analysis: ANALYSIS? => if _file.is_checked then _checks else null fi
 
         // The list that is open.
         _list: CHOICES?
@@ -75,10 +90,6 @@ namespace Editing is
         _copied: string
         _message: string
 
-        // The time since the file was last read to see whether it has changed, and how long to wait from then.
-        _file_time: Time.Stopwatch
-        _file_wait: long
-
         _is_quitting: bool
         _is_done: bool
 
@@ -86,31 +97,119 @@ namespace Editing is
         _held: IO.Key?
         _half: char?
 
-        _tab: string
-
         init(..) is
             _screen = SCREEN(write)
-            view = VIEW(document.text)
+
+            let path = IO.Path.get_full_path(document.path)
+
+            _folder = FOLDER.project_of(path) ?? IO.Path.get_directory_name(path) ?? "/"
+            _files = LIST[OPEN_FILE]([OPEN_FILE(document, COLORING.can_color(path))])
+            _places = LIST[(path: string, position: Position)]()
+            _dropped = SET[OPEN_FILE]()
             _typed = ""
             _call_version = -1
-            _file_time = Time.Stopwatch.start_new()
-            _file_wait = FILE_WAIT
             _wanted = ""
             _copied = ""
-            _message = if document.is_new then "new file" else "Ctrl-S saves, Ctrl-Q quits, Ctrl-K has more" fi
+            _message = if document.is_new then NEW_FILE else "Ctrl-S saves, Ctrl-O opens, Ctrl-Q quits, Ctrl-K has more" fi
+        si
 
-            // A file that is indented with tabs, such as a makefile, gets more of them.
-            _tab = if 0..document.text.count |> any(i => document.text[i].starts_with('\t')) then "\t" else "    " fi
+        /// Opens the list of the project's files. Call it before `run` if the user named a folder and not a file.
+        list_files() is
+            let open = _files |> skip(1) |> LIST()
+            let known = _files |> map(f => f.path) |> SET()
+            let others = FOLDER.files(_folder) |> filter(name => !known.contains(IO.Path.combine(_folder, name)))
+
+            // The file that is shown comes last, so that Enter goes back to the one before it.
+            let choices = open
+                |> map(f => _choice(f))
+                |> cat(others |> map(name => CHOICE(null, name, "", () => _choose_file(IO.Path.combine(_folder, name)))))
+                |> cat([_choice(_file)])
+
+            let list = CHOICES("Open", choices |> list(), false)
+
+            list.other = typed => _other_file(typed)
+            _list = list
+        si
+
+        _choice(file: OPEN_FILE) -> CHOICE =>
+            CHOICE(null, _name_of(file), if file.view.text.is_changed then "* open" else "open" fi, () => _choose_file(file.path))
+
+        // The choice for a path that was typed, if the list doesn't have that.
+        _other_file(typed: string) -> CHOICE? is
+            let path = IO.Path.get_full_path(IO.Path.combine(_folder, typed))
+
+            if
+                typed.ends_with("/") \/ IO.Directory.exists(path) \/ (_files |> any(f => f.path =~ path)) \/
+                (IO.File.exists(path) /\ (FOLDER.files(_folder) |> any(name => name =~ typed)))
+            then
+                return null
+            fi
+
+            return CHOICE(null, typed, if IO.File.exists(path) then "" else NEW_FILE fi, () => _choose_file(path))
+        si
+
+        // What a file is called: its path in the project.
+        _name_of(file: OPEN_FILE) -> string => FOLDER.name_in(_folder, file.path)
+
+        _choose_file(path: string) is
+            let _ = _show(path)
+        si
+
+        // Shows a file, and opens it if it isn't open. Gives whether it could. If not, there is a message that says why.
+        _show(path: string) -> bool is
+            try
+                let file = _files |> find(f => f.path =~ path) ?? _opened(path)
+
+                _files.remove(file)
+                _files.insert(0, file)
+            catch e: DocumentException
+                _message = e.message
+
+                return false
+            yrt
+
+            _names = null
+            _about = null
+            _call = null
+            _call_version = -1
+            _check()
+
+            return true
+        si
+
+        _opened(path: string) -> OPEN_FILE is
+            let is_checked = COLORING.can_color(path) /\ (FOLDER.has(_folder, path) \/ _is_other(path))
+            let result = OPEN_FILE(DOCUMENT(path, _system), is_checked)
+
+            result.color(palette)
+
+            if result.document.is_new then
+                _message = NEW_FILE
+            fi
+
+            return result
+        si
+
+        // Whether a file is one of those that the analyzer has beside the open ones.
+        _is_other(path: string) -> bool => if let a = analyzer then a.others |> any(o => o.path =~ path) else false fi
+
+        // Has the compiler check the file that is shown, if it is one that it checks.
+        _check() is
+            if !_file.is_checked then
+                return
+            fi
+
+            if let checks = _checks then
+                checks.show(_file.path, view.text)
+            elif let a = analyzer then
+                _checks = ANALYSIS(a, _file.path, view.text)
+            fi
         si
 
         /// Runs until the user quits or the input ends.
         run() is
-            _coloring = if let colors = palette /\ COLORING.can_color(_document.path) then COLORING(view.text, colors) else null fi
-            _analysis = if let a = analyzer /\ COLORING.can_color(_document.path) then
-                ANALYSIS(a, IO.Path.get_full_path(_document.path), view.text)
-            else
-                null
-            fi
+            _file.color(palette)
+            _check()
             _measure()
             _screen.open()
 
@@ -138,7 +237,7 @@ namespace Editing is
                         fi
                     fi
 
-                    _look_at_file()
+                    _look_at_files()
                     _measure()
                     _draw()
                 od
@@ -158,7 +257,7 @@ namespace Editing is
                     return null
                 fi
 
-                let time = if _analysis? /\ _analysis.is_waiting then REPLY_WAIT else left fi
+                let time = if _checks? /\ _checks.is_waiting then REPLY_WAIT else left fi
 
                 if let key = _read(time) then
                     return key
@@ -172,36 +271,28 @@ namespace Editing is
             return null
         si
 
-        // Loads the file again if another program has changed it. Not while the text has changes that aren't saved: then the
-        // user is asked when saving. And not while something is open that has places in the text.
-        _look_at_file() is
-            if
-                _file_time.elapsed_milliseconds < _file_wait \/ view.text.is_changed \/ _half? \/
-                _question? \/ _list? \/ _names?
-            then
-                return
-            fi
+        // Loads the files again that other programs have changed. Not the one that is shown while something is open that has places in
+        // its text.
+        _look_at_files() is
+            let is_busy = _half? \/ _question? \/ _list? \/ _names?
 
-            _file_time.restart()
-
-            try
-                if let content = _document.read_changed() then
-                    view.load(content)
-                    view.text.mark_saved()
-                    _about = null
-                    _message = "loaded again: it has changed"
+            for file in _files do
+                if file != _file \/ !is_busy then
+                    try
+                        if file.look() /\ file == _file then
+                            _about = null
+                            _message = "loaded again: it has changed"
+                        fi
+                    catch e: DocumentException
+                        _message = "changed by another program: {e.message}"
+                    yrt
                 fi
-            catch e: DocumentException
-                _message = "changed by another program: {e.message}"
-            yrt
-
-            _file_wait = if _document.is_changing then long(WAIT) else max(FILE_WAIT, _file_time.elapsed_milliseconds * 100L) fi
-            _file_time.restart()
+            od
         si
 
         // Gives whether there is something new to show.
         _update_analysis() -> bool is
-            let analysis = _analysis
+            let analysis = _checks
 
             if !analysis? then
                 return false
@@ -330,7 +421,7 @@ namespace Editing is
 
         _type_one(text: string) is
             if text =~ "\t" then
-                view.insert(_tab, ChangeKind.TYPING)
+                view.insert(_file.tab, ChangeKind.TYPING)
             elif text =~ "\n" then
                 // The new line starts as far in as this one.
                 let line = view.text[view.from.line]
@@ -379,6 +470,7 @@ namespace Editing is
             when IO.KeyCode.F1 then _describe()
             when IO.KeyCode.F3 then _find_next(key.shift)
             when IO.KeyCode.F8 then _next_problem(key.shift)
+            when IO.KeyCode.F12 then _go_to_declaration()
             when IO.KeyCode.CHARACTER then
                 if key.control /\ !key.alt then
                     _control(key.character)
@@ -391,20 +483,20 @@ namespace Editing is
             case character
             when 'a' then view.select(Position(0, 0), view.text.end)
             when ' ' then _complete()
+            when 'b' then _go_back()
             when 'c' then _copy()
+            when 'd' then _go_to_declaration()
             when 'e' then _describe()
             when 'f' then
                 _start = view.from
                 _ask(Question.FIND, if view.is_selected /\ view.from.line == view.to.line then view.selected else "" fi)
             when 'g' then _ask(Question.LINE, "")
             when 'k' then _list = _actions()
+            when 'o' then list_files()
             when 'p' then _next_problem(false)
             when 'q' then
-                if view.text.is_changed then
-                    _ask(Question.SAVE_BEFORE_QUIT, "")
-                else
-                    _is_done = true
-                fi
+                _dropped.clear()
+                _quit()
             when 's' then _save()
             when 'v' then
                 if _copied.length > 0 then
@@ -423,6 +515,9 @@ namespace Editing is
 
         // The list of what the editor can do beside the common keys.
         _actions() -> CHOICES => CHOICES("Choose a letter", [
+            CHOICE('f', "Open a file", "Ctrl-O", () => list_files()),
+            CHOICE('d', "Go to the declaration", "Ctrl-D, F12", () => _go_to_declaration()),
+            CHOICE('b', "Go back", "Ctrl-B", () => _go_back()),
             CHOICE('c', "Complete the name", "Ctrl-Space", () => _complete()),
             CHOICE('e', "Describe the name", "Ctrl-E, F1", () => _describe()),
             CHOICE('p', "Next problem", "Ctrl-P, F8", () => _next_problem(false)),
@@ -501,10 +596,15 @@ namespace Editing is
                 let line = view.text[cursor.line]
                 let start = Position(cursor.line, cursor.column - COMPLETION_QUERY.prefix(line, cursor.column).length)
                 let is_member = start.column > 0 /\ line[start.column - 1] == '.'
+                let file = _file
 
                 analysis.ask(QUERY(
                     ANALYSIS_MESSAGES.complete(analysis.path, start.line + 1, start.column + 1, is_member),
-                    reply => _show_names(start, ANALYSIS_MESSAGES.names(reply))))
+                    reply is
+                        if _file == file then
+                            _show_names(start, ANALYSIS_MESSAGES.names(reply))
+                        fi
+                    si))
             fi
         si
 
@@ -582,16 +682,81 @@ namespace Editing is
             return true
         si
 
+        // Asks where the name at the cursor is declared, and goes there.
+        _go_to_declaration() is
+            if let analysis = _to_ask() then
+                let file = _file
+                let place = view.cursor
+                let version = view.text.version
+
+                analysis.ask(QUERY(
+                    DECLARATIONS.request(analysis.path, place.line + 1, place.column + 1),
+                    reply is
+                        if _file == file /\ view.cursor =~ place /\ view.text.version == version /\ !_list? /\ !_question? then
+                            _show_declarations(DECLARATIONS.places(reply))
+                        fi
+                    si))
+            fi
+        si
+
+        _show_declarations(places: LIST[(path: string, position: Position)]) is
+            // The project's own come before those in libraries.
+            let here = places
+                |> filter(p => (_files |> any(f => f.path =~ p.path)) \/ FOLDER.has(_folder, p.path) \/ _is_other(p.path))
+                |> LIST()
+
+            _message = ""
+
+            if places.count == 0 then
+                _message = "there isn't a declaration to go to"
+            elif here.count == 0 then
+                _message = "this is declared in a library"
+            elif here.count == 1 then
+                _go_to(here[0])
+            else
+                _list = CHOICES("Declarations", [
+                    CHOICE(null, "{FOLDER.name_in(_folder, p.path)}:{p.position.line + 1}", "", () => _go_to(p))
+                    for p in here
+                ], false)
+            fi
+        si
+
+        _go_to(place: (path: string, position: Position)) is
+            let from = (path = _file.path, position = view.cursor)
+
+            if _show(place.path) then
+                _places.add(from)
+                view.move(place.position, false)
+            fi
+        si
+
+        // Goes back to where the cursor was before it went to a declaration.
+        _go_back() is
+            if _places.count == 0 then
+                _message = "there isn't a place to go back to"
+                return
+            fi
+
+            let place = _places[_places.count - 1]
+
+            _places.remove_at(_places.count - 1)
+
+            if _show(place.path) then
+                view.move(place.position, false)
+            fi
+        si
+
         // Asks what the name at the cursor is.
         _describe() is
             if let analysis = _to_ask() then
+                let file = _file
                 let place = view.cursor
                 let version = view.text.version
 
                 analysis.ask(QUERY(
                     ANALYSIS_MESSAGES.hover(analysis.path, place.line + 1, place.column + 1),
                     reply is
-                        if view.cursor =~ place /\ view.text.version == version then
+                        if _file == file /\ view.cursor =~ place /\ view.text.version == version then
                             _show_about(analysis, reply)
                         fi
                     si))
@@ -632,6 +797,7 @@ namespace Editing is
             _call_version = view.text.version
             _call_place = view.cursor
 
+            let file = _file
             let name = Call.name_at(view.text, view.cursor)
 
             if !name? then
@@ -642,7 +808,9 @@ namespace Editing is
             analysis.ask(QUERY(
                 ANALYSIS_MESSAGES.call(analysis.path, view.cursor.line + 1, view.cursor.column + 1),
                 reply is
-                    _call = if let call = ANALYSIS_MESSAGES.called(reply) then Call.shown(call, name) else null fi
+                    if _file == file then
+                        _call = if let call = ANALYSIS_MESSAGES.called(reply) then Call.shown(call, name) else null fi
+                    fi
                 si))
         si
 
@@ -705,7 +873,21 @@ namespace Editing is
         _write() is
             _document.save()
             _message = "saved"
-            _is_done = _is_quitting
+
+            if _is_quitting then
+                _is_quitting = false
+                _quit()
+            fi
+        si
+
+        // Quits, after it has asked about each file with changes that aren't saved. It shows the file that it asks about.
+        _quit() is
+            if let file = _files |> find(f => f.view.text.is_changed /\ !_dropped.contains(f)) then
+                _show(file.path)
+                _ask(Question.SAVE_BEFORE_QUIT, "")
+            else
+                _is_done = true
+            fi
         si
 
         _find_next(is_backwards: bool) is
@@ -746,7 +928,10 @@ namespace Editing is
                     _question = null
                     _is_quitting = true
                     _save()
-                when 'n', 'N' then _is_done = true
+                when 'n', 'N' then
+                    _question = null
+                    _dropped.add(_file)
+                    _quit()
                 else
                 esac
             when Question.SAVE_OVER then
@@ -845,7 +1030,7 @@ namespace Editing is
 
         // The parts of a line that have a color.
         _colors(line: int) -> COLORED[] is
-            let colors = if let c = _coloring then c[line] else [] fi
+            let colors = if let c = _file.coloring then c[line] else [] fi
 
             return if let a = _analysis then Drawing.over(colors, a.marks(line, is_error => _mark(is_error))) else colors fi
         si
@@ -869,8 +1054,7 @@ namespace Editing is
 
             let result = LIST(Drawing.rows(view, _screen.columns, _rows, line => _colors(line), _box()))
 
-            // The last column of the last row is left alone, because some terminals scroll after it.
-            let columns = _screen.columns - 1
+            let columns = _screen.columns
 
             if let list = _list then
                 let left = "{list.title}: {list.typed}"
@@ -888,7 +1072,7 @@ namespace Editing is
             else
                 let cursor = view.cursor
                 let column = Line.column_of(view.text[cursor.line], cursor.column)
-                let name = "{_document.name}{if view.text.is_changed then " *" else "" fi}"
+                let name = "{_name_of(_file)}{if view.text.is_changed then " *" else "" fi}"
                 let summary = _summary(cursor.line, column)
 
                 if let call = _call /\ _message.length == 0 then
@@ -909,8 +1093,8 @@ namespace Editing is
             case question
             when Question.FIND then "Find: "
             when Question.LINE then "Go to line: "
-            when Question.SAVE_BEFORE_QUIT then "Save the changes to {_document.name}? y, n or Escape "
-            when Question.SAVE_OVER then "Something else has changed {_document.name}. Save over it? y or n "
+            when Question.SAVE_BEFORE_QUIT then "Save the changes to {_name_of(_file)}? y, n or Escape "
+            when Question.SAVE_OVER then "Something else has changed {_name_of(_file)}. Save over it? y or n "
             esac
     si
 si

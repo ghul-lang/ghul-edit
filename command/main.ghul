@@ -3,7 +3,7 @@ use Ghul.Cli.Repl.COLOUR_CHOICE
 use Ghul.Cli.Repl.PALETTE
 use Ghul.Cli.Repl.ThemeChoice
 
-USAGE: string => "usage: edit <file>"
+USAGE: string => "usage: edit <file or directory>"
 
 /// The colors for ghūl source: those that EDIT_THEME names, which is `dark`, `light` or `none`. If it isn't set, they are for the
 /// background that the terminal says it has in COLORFGBG, or for a dark one.
@@ -34,7 +34,15 @@ entry(args: string[]) -> int is
 
     try
         let system = LINUX()
-        let document = Editing.DOCUMENT(args[0], system)
+        let is_directory = IO.Directory.exists(args[0])
+        let path = if is_directory then Editing.FOLDER.first_in(args[0]) else args[0] fi
+
+        if !path? then
+            IO.Std.error.write_line("edit: there aren't any files in {args[0]}")
+            return 1
+        fi
+
+        let document = Editing.DOCUMENT(path, system)
         let keys = Editing.KEYBOARD()
 
         // The first use of the keyboard sets the terminal up, and then the rest can be added to that.
@@ -42,17 +50,16 @@ entry(args: string[]) -> int is
         system.take_signal_keys()
 
         let editor = Editing.EDITOR(document, keys, system, text => (IO.Std.out.write(text); IO.Std.out.flush()))
+        let compiler = use COMPILER(IO.Path.get_full_path(path))
 
         editor.palette = palette()
+        editor.analyzer = compiler
 
-        if Editing.COLORING.can_color(args[0]) then
-            let compiler = use COMPILER(IO.Path.get_full_path(args[0]))
-
-            editor.analyzer = compiler
-            editor.run()
-        else
-            editor.run()
+        if is_directory then
+            editor.list_files()
         fi
+
+        editor.run()
 
         return 0
     catch e: Editing.DocumentException

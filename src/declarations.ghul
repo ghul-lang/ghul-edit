@@ -1,0 +1,22 @@
+namespace Editing is
+    use default
+    use Ghul.Repl.ANALYSIS_MESSAGES
+
+    /// Asks the analyzer where a name is declared, and reads the reply.
+    class DECLARATIONS is
+        init() is si
+
+        /// The request about the name at a position, which counts from 1. The reply is "definition".
+        request(path: string, line: int, column: int) -> string static =>
+            Json.write(ANALYSIS_MESSAGES.position("definition", path, line, column))
+
+        /// The places in the reply. A name with several overloads can have several.
+        places(reply: string) -> LIST[(path: string, position: Position)] static =>
+            ANALYSIS_MESSAGES.items(ANALYSIS_MESSAGES.parse(reply), "locations")
+                |> map(l => (
+                    path = ANALYSIS_MESSAGES.text(l, "file") ?? "",
+                    position = Position(max(0, ANALYSIS_MESSAGES.number(l, "start_line") - 1), max(0, ANALYSIS_MESSAGES.number(l, "start_column") - 1))))
+                |> filter(p => p.path.length > 0)
+                |> LIST()
+    si
+si

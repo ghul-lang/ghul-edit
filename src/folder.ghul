@@ -11,7 +11,118 @@ namespace Editing is
         MOST_CHARACTERS: int static => 400_000
         MOST_FOLDERS: int static => 100
 
+        // The most files that are listed, and the most folders that are looked in for them.
+        MAX_LISTED: int static => 1000
+        MAX_LISTED_FOLDERS: int static => 300
+
+        // A folder with what a build writes.
+        OUTPUT: string static => "out"
+
         init() is si
+
+        /// The folder of the project that a file is in, which is the nearest one above it with a manifest. It is null if there isn't
+        /// one.
+        ///
+        /// - path: the whole path of the file
+        project_of(path: string) -> string? static is
+            let folder mut = IO.Path.get_directory_name(path)
+
+            while let f = folder do
+                if IO.File.exists(IO.Path.combine(f, MANIFEST)) then
+                    return f
+                fi
+
+                folder = IO.Path.get_directory_name(f)
+            od
+
+            return null
+        si
+
+        /// Whether a file is in a folder or in one below it, and not in another project there.
+        ///
+        /// - folder: the whole path of the folder
+        /// - path: the whole path of the file
+        has(folder: string, path: string) -> bool static is
+            let at mut = IO.Path.get_directory_name(path)
+
+            while let f = at do
+                if f =~ folder then
+                    return true
+                elif IO.File.exists(IO.Path.combine(f, MANIFEST)) then
+                    return false
+                fi
+
+                at = IO.Path.get_directory_name(f)
+            od
+
+            return false
+        si
+
+        /// The path of a file from a folder, or only its name if it isn't below that.
+        ///
+        /// - folder: the whole path of the folder
+        /// - path: the whole path of the file
+        name_in(folder: string, path: string) -> string static is
+            let start = if folder.ends_with("/") then folder else "{folder}/" fi
+
+            return if path.starts_with(start) then path.substring(start.length) else IO.Path.get_file_name(path) ?? path fi
+        si
+
+        /// The paths of the files in a folder and in those below it, from that folder. The nearest come first. It leaves out hidden
+        /// files and folders, those that a build writes, and other projects. If there are very many, it gives only the first.
+        ///
+        /// - folder: the whole path of the folder
+        files(folder: string) -> string[] static is
+            let result = LIST[string]()
+            let folders = LIST[string]([folder])
+            let next mut = 0
+
+            while next < folders.count /\ next < MAX_LISTED_FOLDERS do
+                let at = folders[next]
+
+                next = next + 1
+
+                try
+                    for f in _in_order(IO.Directory.get_files(at)) do
+                        if result.count == MAX_LISTED then
+                            return result
+                        fi
+
+                        result.add(name_in(folder, f))
+                    od
+
+                    for f in _in_order(IO.Directory.get_directories(at)) do
+                        if IO.Path.get_file_name(f) !~ OUTPUT /\ !IO.File.exists(IO.Path.combine(f, MANIFEST)) then
+                            folders.add(f)
+                        fi
+                    od
+                catch e: Ghul.Exception
+                    // A folder that can't be read is left out.
+                yrt
+            od
+
+            return result
+        si
+
+        /// The file to show when the user names a folder: the first one with ghūl source, or else the first one. It is null if there
+        /// aren't any files.
+        ///
+        /// - folder: the folder
+        first_in(folder: string) -> string? static is
+            let names = files(IO.Path.get_full_path(folder))
+
+            if let name = names |> find(n => COLORING.can_color(n)) ?? (names |> first()) then
+                return IO.Path.combine(folder, name)
+            fi
+
+            return null
+        si
+
+        // Paths in the order of their names, without the hidden ones.
+        _in_order(paths: Iterable[string]) -> string{} static =>
+            paths
+                |> filter(p => !(IO.Path.get_file_name(p) ?? "").starts_with("."))
+                |> sort((a, b) => string.compare_ordinal(a, b))
 
         /// The other `.ghul` files in the folder of a file and in the folders below it, with what is in them. It leaves out
         /// hidden folders, and those with a project of their own. There aren't any if there are too many for one program.
