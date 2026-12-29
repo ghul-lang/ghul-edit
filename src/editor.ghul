@@ -149,6 +149,9 @@ namespace Editing is
         // Whether that is a line that was copied without selecting it.
         _is_line: bool
 
+        // Whether the system didn't take it, so that only the editor has it.
+        _is_only_here: bool
+
         _message: string
 
         // What to do after the file is saved: quit, or close the file.
@@ -791,10 +794,12 @@ namespace Editing is
             when 's' then _save()
             when 'u' then _find_uses()
             when 'v' then
-                if _is_line /\ !view.is_selected then
-                    view.insert_lines(_copied)
-                elif _copied.length > 0 then
-                    view.insert(_copied, ChangeKind.OTHER)
+                let pasted = _pasted()
+
+                if _is_line /\ !view.is_selected /\ pasted =~ _copied then
+                    view.insert_lines(pasted)
+                elif pasted.length > 0 then
+                    view.insert(pasted, ChangeKind.OTHER)
                 fi
             when 'w' then _close()
             when 'x' then
@@ -1023,8 +1028,12 @@ namespace Editing is
             elif key.control /\ key.character == 'd' then
                 runner?.end_input()
                 panel.has_keys = false
-            elif key.control /\ key.character == 'v' /\ !_copied.trim_end(['\n']).contains('\n') then
-                panel.typed = "{panel.typed}{_copied.trim_end(['\n'])}"
+            elif key.control /\ key.character == 'v' then
+                let pasted = _pasted().trim_end(['\n'])
+
+                if !pasted.contains('\n') then
+                    panel.typed = "{panel.typed}{pasted}"
+                fi
             elif _scroll_panel(panel, key.code) then
                 // It only scrolls.
             elif let text = _text_of(key) then
@@ -1504,8 +1513,34 @@ namespace Editing is
             if copied.length > 0 then
                 _is_line = !view.is_selected
                 _copied = copied
+
+                let error = _system.copy(copied)
+
+                _is_only_here = error?
+
+                if error? then
+                    _message = "copied only in the editor: {_reason(error)}"
+                fi
             fi
         si
+
+        // What to paste, which is empty if there isn't anything or it can't be read.
+        _pasted() -> string is
+            let result = if _is_only_here then null else _system.paste() fi
+
+            if let failed: Ghul.Result.ERROR[string, IO.Error] = result then
+                _message = "can't paste: {_reason(failed.error)}"
+
+                return ""
+            elif let ok: Ghul.Result.OK[string, IO.Error] = result then
+                return ok.value.replace("\r\n", "\n")
+            fi
+
+            return _copied
+        si
+
+        _reason(error: IO.Error) -> string static =>
+            if let other: IO.Error.OTHER = error then other.message else "{error}" fi
 
         _changed(ends: (from: Position, to: Position)?, otherwise: string) is
             if let e = ends then

@@ -501,3 +501,40 @@ the_other_end_of_a_block_is_found() is
     assert !Editing.Blocks.match(Editing.TEXT("is\nsi"), Editing.Position(0, 0), false)?
     assert run("(don't)", [pressed([control(']')])]).status.ends_with("1:7")
 si
+
+@test()
+the_systems_clipboard_is_used_if_there_is_one() is
+    let place = (clipboard: string, refusal: IO.Error?) is
+        let result = PLACE()
+
+        result.clipboard = clipboard
+        result.refusal = refusal
+        result.columns = 80
+
+        return result
+    si
+
+    let first = place("x\r\ny", null)
+
+    assert SESSION("a\nb\n", all([pressed([control('v')]), save]), "", null, first).saved() =~ "x\nya\nb\n"
+
+    // A whole line that was copied here is still one.
+    let second = place("", null)
+
+    assert SESSION("ab\n", all([pressed([plain(KeyCode.RIGHT), control('c'), control('v')]), save]), "", null, second).saved() =~ "ab\nab\n"
+    assert second.clipboard =~ "ab\n"
+
+    // If the system refuses, the editor says so, and pastes what it copied itself.
+    let third = SESSION("a\n", pressed([control('c')]), "", null, place("x", IO.Error.OTHER("no")))
+
+    assert third.status.contains("copied only in the editor: no")
+
+    let fourth = SESSION("a\n", all([pressed([control('c'), control('v')]), save]), "", null, place("x", IO.Error.OTHER("no")))
+
+    assert fourth.saved() =~ "a\na\n"
+
+    let fifth = SESSION("a\n", pressed([control('v')]), "", null, place("x", IO.Error.OTHER("no")))
+
+    assert fifth.status.contains("can't paste: no") else fifth.status
+    assert fifth.shown[0].contains("a") else fifth.shown[0]
+si

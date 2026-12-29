@@ -15,6 +15,23 @@ _creat(path: string, mode: uint) -> int
 @extern("libc", "close")
 _close(descriptor: int) -> int
 
+_BASE64: string => "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+_base64(bytes: ARRAY[ubyte]) -> string is
+    let result = Text.StringBuilder()
+
+    for i in 0..(bytes.count + 2) / 3 do
+        let at = (j: int) => if i * 3 + j < bytes.count then int(bytes[i * 3 + j]) else 0 fi
+        let group = at(0) * 0x10000 + at(1) * 0x100 + at(2)
+
+        for j in 0..4 do
+            result.append(if i * 3 + j > bytes.count then '=' else _BASE64[(group >> (18 - j * 6)) & 63] fi)
+        od
+    od
+
+    return result.to_string()
+si
+
 // The numbers here are the same for Linux on x86-64 and on Arm.
 class LINUX: Editing.System is
     TIOCGWINSZ: word static => 0x5413w
@@ -42,6 +59,28 @@ class LINUX: Editing.System is
         if descriptor >= 0 then
             _close(descriptor)
         fi
+    si
+
+    // Terminals ignore a longer one.
+    MAX_ENCODED: int static => 100_000
+
+    // This asks the terminal to do it, which doesn't say whether it did.
+    copy(text: string) -> IO.Error? is
+        // The console without a window system would show the text instead.
+        if Ghul.environment()["TERM"] =~ "linux" then
+            return null
+        fi
+
+        let encoded = _base64(Text.Encoding.utf8.get_bytes(text))
+
+        if encoded.length > MAX_ENCODED then
+            return IO.Error.OTHER("the text is too long for the terminal")
+        fi
+
+        IO.Std.out.write("\u001B]52;c;{encoded}\u0007")
+        IO.Std.out.flush()
+
+        return null
     si
 
     /// Has Ctrl-C and Ctrl-Z come as keys, not as signals. The runtime puts the terminal back when the program ends.

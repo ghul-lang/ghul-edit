@@ -9,6 +9,14 @@ namespace Editing is
         ///
         /// - path: the file, which doesn't exist
         create_private(path: string)
+
+        /// Puts text on the system's clipboard, for other programs. Returns null, or why it can't. The editor shows that, and
+        /// can still paste the text itself. Null is right for a system without a clipboard too.
+        copy(text: string) -> IO.Error? => null
+
+        /// Reads the text that is on the system's clipboard, or returns why it can't. If this returns null, the editor pastes
+        /// what was last copied in it.
+        paste() -> Ghul.Result[string, IO.Error]? => null
     si
 
     /// Where keys and the mouse's reports come from.

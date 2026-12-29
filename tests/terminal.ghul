@@ -193,6 +193,12 @@ class PLACE: Editing.System is
     columns: int public
     rows: int public
 
+    /// What the clipboard has, or null for a system without one.
+    clipboard: string? public
+
+    /// Why it can't copy or paste.
+    refusal: IO.Error? public
+
     init() is
         columns = 30
         rows = 6
@@ -200,6 +206,19 @@ class PLACE: Editing.System is
 
     size() -> (columns: int, rows: int)? => (columns = columns, rows = rows)
     create_private(path: string) is si
+
+    copy(text: string) -> IO.Error? is
+        if clipboard? /\ !refusal? then
+            clipboard = text
+        fi
+
+        return refusal
+    si
+
+    paste() -> Ghul.Result[string, IO.Error]? =>
+        if let error = refusal then Ghul.Result.ERROR(error)
+        elif let text = clipboard then Ghul.Result.OK(text)
+        else null fi
 si
 
 // What an editor did with a file and some keys.
@@ -209,7 +228,10 @@ class SESSION(content: string?, keys: LIST[Input?], extension: string, analyzer:
     editor: Editing.EDITOR
     place: PLACE
 
-    init(..) is
+    init(..) is _run(PLACE()) si
+    init(.., given: PLACE) is _run(given) si
+
+    _run(given: PLACE) is
         path = "{IO.Path.get_temp_file_name()}{extension}"
 
         if content? then
@@ -218,7 +240,7 @@ class SESSION(content: string?, keys: LIST[Input?], extension: string, analyzer:
             IO.File.delete(path)
         fi
 
-        place = PLACE()
+        place = given
 
         if analyzer? then
             place.columns = 80

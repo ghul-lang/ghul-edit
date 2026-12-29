@@ -54,7 +54,9 @@ lists the others.
 
 If your keyboard doesn't have function keys, use Ctrl-K instead: it has the same actions.
 
-Copying and pasting works inside the editor. To paste from another program, use your terminal's own paste command.
+Ctrl-C and Ctrl-X also send the text to your terminal, so that you can paste it in other programs, if your terminal supports the OSC 52 escape
+sequence. If the text is too long for that, you can paste it only in the editor. To paste text from another program, use your terminal's own
+paste command.
 
 If you search for text in lowercase, the editor also finds it in capitals. If the text you search for has a capital
 letter, the case has to match. To find only whole names, press Ctrl-W while the bottom row asks what to find: `min` then doesn't
@@ -186,8 +188,8 @@ fetches it and compiles it into your program:
 }
 ```
 
-Your program implements `Editing.System`, which gives the editor the size of the screen. `command/main.ghul` and
-`command/linux.ghul` are an example. To have colors, set the editor's `palette` before you call `run`. To have errors and
+Your program implements `Editing.System`, which gives the editor the size of the screen. To use your system's clipboard,
+implement its `copy` and `paste` too. `command/main.ghul` and `command/linux.ghul` are an example. To have colors, set the editor's `palette` before you call `run`. To have errors and
 warnings, set its `analyzer`: `command/analyzer.ghul` is one that starts the compiler. To run programs, set its `runner`:
 `command/runner.ghul` is one that uses the `ghul` command.
 

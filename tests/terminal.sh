@@ -20,6 +20,7 @@ chmod 600 "$work/file"
 } | script -qec "stty rows 12 cols 50; '$edit' '$work/file'; echo \"ended with \$?\"; stty -a" "$work/screen" > /dev/null
 
 printf 'one\ntwo\none\n' | cmp - "$work/file" || fail "the file isn't what was typed"
+grep -aq $'\033]52;c;b25lCg==\007' "$work/screen" || fail "the terminal didn't get what was copied"
 [[ "$(stat -c %a "$work/file")" == 600 ]] || fail "the file's permissions changed"
 [[ "$(ls -A "$work" | sort | tr '\n' ' ')" == "file screen " ]] || fail "something was left beside the file"
 grep -q "ended with 0" "$work/screen" || fail "the editor didn't end well"
