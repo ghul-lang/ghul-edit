@@ -1,0 +1,110 @@
+namespace Editing is
+    use default
+
+    /// The panel under the text, which shows what a program writes.
+    ///
+    /// - name: what the program is called
+    /// - output: what it wrote
+    /// - is_typing: whether the user can type its input
+    class PANEL(name: string, output: OUTPUT public, is_typing: bool) is
+        _name
+        _top: int
+
+        // Whether the end stays in view while there is more.
+        _is_at_end: bool
+
+        /// Whether the user can type the program's input.
+        can_type: bool
+
+        /// Whether the keys go to the panel.
+        has_keys: bool public
+
+        /// What the user has typed of the next line.
+        typed: string public
+
+        /// How the program ended, or null if it hasn't.
+        ending: RunEnding?
+
+        init(..) is
+            can_type = is_typing
+            has_keys = is_typing
+            typed = ""
+            _is_at_end = true
+        si
+
+        /// Notes that the program has ended.
+        end(ending: RunEnding) is
+            self.ending = ending
+            has_keys = false
+
+            if let e: RunEnding.ENDED = ending then
+                output.finish()
+            fi
+
+            if let line = output.different then
+                let index = output.lines.index_of(line)
+
+                if index >= 0 then
+                    _top = max(0, index - 1)
+                    _is_at_end = false
+                fi
+            fi
+        si
+
+        /// Shows other lines.
+        ///
+        /// - count: how many lines to go down, or up if it's negative
+        /// - rows: how many the panel shows
+        move(count: int, rows: int) is
+            let last = max(0, output.lines.count - rows)
+
+            _top = clamp((if _is_at_end then last else _top fi) + count, 0, last)
+            _is_at_end = _top == last
+        si
+
+        /// The rows under the title. The line that isn't as expected is marked.
+        rows(count: int) -> (text: string, is_marked: bool){} is
+            let last = max(0, output.lines.count - count)
+
+            _top = if _is_at_end then last else min(_top, last) fi
+
+            let top = _top
+
+            for i in top..top + count do
+                if i < output.lines.count then
+                    yield (text = output.lines[i].text, is_marked = output.different == output.lines[i])
+                else
+                    yield (text = "", is_marked = false)
+                fi
+            od
+        si
+
+        /// What the title has at its left end: the program, how it is going, and whether the output is as expected.
+        title: string => "{_name}: {_state}{_comparison}"
+
+        _state: string =>
+            if let e = ending then
+                case e
+                when n: RunEnding.NOT_COMPILED then "couldn't be compiled"
+                when s: RunEnding.STOPPED then s.why
+                when d: RunEnding.ENDED then if d.status == 0 then "ended" else "ended with status {d.status}" fi
+                esac
+            else
+                "running"
+            fi
+
+        _comparison: string is
+            if !output.is_compared then
+                return ""
+            elif output.different_number > 0 then
+                let wanted = if let w = output.wanted then "it should be \"{w}\"" else "the output should end before it" fi
+
+                return ". Line {output.different_number} isn't as expected: {wanted}"
+            elif let e: RunEnding.ENDED = ending then
+                return ". The output is as expected"
+            fi
+
+            return ""
+        si
+    si
+si

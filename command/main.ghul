@@ -52,8 +52,11 @@ entry(args: string[]) -> int is
         let editor = Editing.EDITOR(document, keys, system, text => (IO.Std.out.write(text); IO.Std.out.flush()))
         let compiler = use COMPILER(IO.Path.get_full_path(path))
 
+        let runner = use COMMAND_RUNNER()
+
         editor.palette = palette()
         editor.analyzer = compiler
+        editor.runner = runner
 
         if is_directory then
             editor.list_files()

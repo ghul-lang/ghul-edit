@@ -1,0 +1,36 @@
+namespace Editing is
+    use default
+
+    /// Reads the errors that the compiler writes, such as `src/main.ghul: 4,5..4,17: error: a message`.
+    class ERRORS is
+        KIND: string static => ": error: "
+
+        init() is si
+
+        /// The place and the message of an error, or null if a line doesn't have one.
+        read(line: string) -> (path: string, position: Position, message: string)? static is
+            let kind = line.index_of(KIND)
+
+            if kind < 0 then
+                return null
+            fi
+
+            let place = line.substring(0, kind)
+            let colon = place.last_index_of(": ")
+
+            if colon <= 0 then
+                return null
+            fi
+
+            let numbers = place.substring(colon + 2).split("..")[0].split(',')
+            let row: int mut = 0
+            let column: int mut = 0
+
+            if numbers.count != 2 \/ !int.try_parse(numbers[0], row ref) \/ !int.try_parse(numbers[1], column ref) \/ row < 1 \/ column < 1 then
+                return null
+            fi
+
+            return (path = place.substring(0, colon), position = Position(row - 1, column - 1), message = line.substring(kind + KIND.length))
+        si
+    si
+si

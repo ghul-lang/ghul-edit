@@ -1,0 +1,50 @@
+namespace Editing is
+    /// Compiles and runs the program that is being edited. The editor calls everything here from its own thread, and `take` gives the
+    /// program time to go on.
+    trait Runner open is
+        /// Starts compiling a program. If another one is running, this stops it first.
+        ///
+        /// - path: the whole path of the project's folder, or of the file if it doesn't have a project
+        /// - input: what the program reads, or null if the user types that
+        start(path: string, input: string?)
+
+        /// Whether the program is being compiled or is running, or there is still something to take.
+        is_running: bool
+
+        /// The next part of what the compiler or the program wrote, or null if there isn't one yet. Parts don't have to end where a
+        /// line does.
+        take() -> RUN_TEXT?
+
+        /// How it ended. Read this when `is_running` is false.
+        ending: RunEnding
+
+        /// Gives the program a line that the user typed.
+        send(line: string)
+
+        /// Tells the program that there isn't more input.
+        end_input()
+
+        /// Stops the compiler or the program.
+        stop()
+    si
+
+    /// Text from the compiler or from a program.
+    ///
+    /// - text: the text
+    /// - is_output: whether the program wrote it to its standard output, which is compared with what is expected
+    class RUN_TEXT(text: string public, is_output: bool public);
+
+    /// How a program ended.
+    union RunEnding is
+        /// The compiler found errors, so the program didn't run.
+        NOT_COMPILED;
+
+        /// It ended by itself, with an exit status.
+        ENDED(status: int);
+
+        /// It was stopped, or didn't start.
+        ///
+        /// - why: says so for the user, such as "was stopped"
+        STOPPED(why: string);
+    si
+si

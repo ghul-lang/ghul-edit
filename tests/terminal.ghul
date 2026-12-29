@@ -117,6 +117,7 @@ class PRESSED(keys: LIST[Key?], before_end: () -> void): Editing.Keys is
     _keys
     _before_end
     _next: int
+    _waits: int
     _is_ended: bool
 
     init(..) is si
@@ -135,10 +136,13 @@ class PRESSED(keys: LIST[Key?], before_end: () -> void): Editing.Keys is
             return null
         fi
 
-        // Without waiting, a pause is still there for the next read.
-        if !_keys[_next]? /\ wait_ms < 100 then
+        // Without waiting, a pause is still there for the next read. It ends after enough short waits too, as while a program runs.
+        if !_keys[_next]? /\ wait_ms < 100 /\ (wait_ms == 0 \/ _waits < 10) then
+            _waits = if wait_ms > 0 then _waits + 1 else _waits fi
             return null
         fi
+
+        _waits = 0
 
         _next = _next + 1
 

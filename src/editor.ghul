@@ -30,6 +30,13 @@ namespace Editing is
         // How long to wait for a key at a time while the analyzer is to reply.
         REPLY_WAIT: int static => 10
 
+        // How many parts of a program's output are taken before the next key.
+        MAX_PARTS: int static => 200
+
+        // The files with what a program reads, and with what it should write. They are in the program's folder.
+        INPUT: string static => "run.in"
+        EXPECTED: string static => "run.expected"
+
         NEW_FILE: string static => "new file"
 
         // A key that comes this soon after Enter was pasted, not typed.
@@ -63,6 +70,9 @@ namespace Editing is
         /// The compiler's analyzer, or null if there isn't one. Set it before `run`.
         analyzer: Analyzer? public
 
+        /// Runs the program, or null if the editor can't. Set it before `run`.
+        runner: Runner? public
+
         /// Called with the path of a file before the editor opens it beside the ones that are open. It returns null, or a message that says
         /// why the editor can't open it, such as a lack of memory. Set it before `run`.
         refusal: ((string) -> string?)? public
@@ -75,6 +85,9 @@ namespace Editing is
 
         // The list that is open.
         _list: CHOICES?
+
+        // What the program wrote that was run last, or null if that is closed.
+        _panel: PANEL?
 
         // The names that can complete the word that starts at a place.
         _names: CHOICES?
@@ -305,6 +318,7 @@ namespace Editing is
                     _draw()
                 od
             finally
+                _stop()
                 _screen.close()
             yrt
         si
@@ -316,11 +330,12 @@ namespace Editing is
             _ask_call()
 
             while left > 0 do
-                if _update_analysis() \/ _to_open.count > 0 then
+                if _update_output() \/ _update_analysis() \/ _to_open.count > 0 then
                     return null
                 fi
 
-                let time = if _checks? /\ _checks.is_waiting then REPLY_WAIT else left fi
+                let is_waiting = (_checks? /\ _checks.is_waiting) \/ (_panel? /\ !_panel.ending?)
+                let time = if is_waiting then REPLY_WAIT else left fi
 
                 if let key = _read(time) then
                     return key
@@ -407,6 +422,8 @@ namespace Editing is
                     _choose(list, key)
                 elif _question? then
                     _answer(key)
+                elif let panel = _panel /\ panel.has_keys then
+                    _type_input(panel, key)
                 elif let text = _text_of(key) then
                     _type(text)
                 elif !_half? then
@@ -562,6 +579,15 @@ namespace Editing is
         _command(key: IO.Key) is
             let page = max(1, _rows - 1)
 
+            if let panel = _panel then
+                if key.code == IO.KeyCode.ESCAPE then
+                    _close_panel(panel)
+                    return
+                elif key.control /\ !key.shift /\ _scroll_panel(panel, key.code) then
+                    return
+                fi
+            fi
+
             case key.code
             when IO.KeyCode.UP then view.move_lines(-1, key.shift)
             when IO.KeyCode.DOWN then view.move_lines(1, key.shift)
@@ -593,6 +619,8 @@ namespace Editing is
             when IO.KeyCode.F1 then _describe()
             when IO.KeyCode.F2 then _rename()
             when IO.KeyCode.F3 then _find_next(key.shift)
+            when IO.KeyCode.F5 then _run_program()
+            when IO.KeyCode.F6 then _go_to_panel()
             when IO.KeyCode.F8 then _next_problem(key.shift)
             when IO.KeyCode.F12 then _go_to_declaration()
             when IO.KeyCode.CHARACTER then
@@ -649,6 +677,8 @@ namespace Editing is
             CHOICE('l', "List of problems", "", () => _list_problems()),
             CHOICE('n', "Rename", "F2", () => _rename()),
             CHOICE('r', "Replace", "Ctrl-R", () => _look_for(Question.REPLACE)),
+            CHOICE('x', "Run the program", "F5", () => _run_program()),
+            CHOICE('t', "Type the program's input", "F6", () => _go_to_panel()),
             CHOICE('g', "Find next", "F3", () => _find_next(false)),
             CHOICE('v', "Find previous", "Shift-F3", () => _find_next(true)),
             CHOICE('y', "Delete the next word", "Ctrl-Delete", () => view.erase(view.after(true)))
@@ -719,6 +749,175 @@ namespace Editing is
             _message = analyzer?.failure ?? "the compiler doesn't check this file"
 
             return null
+        si
+
+        // Saves the project's files, and then compiles and runs the program.
+        _run_program() is
+            _stop()
+            _panel = null
+
+            let runs = runner
+
+            if !runs? then
+                _message = "the editor can't run programs here"
+                return
+            elif !_save_all() then
+                return
+            fi
+
+            let is_project = IO.File.exists(IO.Path.combine(_folder, FOLDER.MANIFEST))
+
+            if !is_project /\ !COLORING.can_color(_file.path) then
+                _message = "show a .ghul file to run it"
+                return
+            fi
+
+            let path = if is_project then _folder else _file.path fi
+            let folder = if is_project then _folder else IO.Path.get_directory_name(path) ?? "/" fi
+            let input = _read_beside(folder, INPUT)
+
+            _panel = PANEL(IO.Path.get_file_name(path) ?? path, OUTPUT(_read_beside(folder, EXPECTED)), !input?)
+            runs.start(path, input)
+        si
+
+        _read_beside(folder: string, name: string) -> string? is
+            let path = IO.Path.combine(folder, name)
+
+            try
+                return if IO.File.exists(path) then IO.File.read_all_text(path) else null fi
+            catch e: Ghul.Exception
+                throw DocumentException("{name} can't be read: {e.message}")
+            yrt
+        si
+
+        // Saves the project's files that have changes. If another program has changed one too, this asks about that one and returns false.
+        _save_all() -> bool is
+            for file in _files |> filter(f => f.view.text.is_changed /\ _is_own(f.path)) |> LIST() do
+                if file.document.is_changed_outside() then
+                    _show(file.path)
+                    _ask(Question.SAVE_OVER, "")
+
+                    return false
+                fi
+
+                file.document.save()
+            od
+
+            return true
+        si
+
+        _stop() is
+            if let panel = _panel /\ !panel.ending? then
+                runner?.stop()
+            fi
+        si
+
+        // Stops the program. If it has ended already, this closes the panel.
+        _close_panel(panel: PANEL) is
+            if panel.ending? then
+                _panel = null
+            else
+                _stop()
+            fi
+        si
+
+        _go_to_panel() is
+            if let panel = _panel /\ !panel.ending? then
+                panel.has_keys = panel.can_type
+                _message = if panel.can_type then "" else "the program reads {INPUT}" fi
+            else
+                _message = "a program isn't running"
+            fi
+        si
+
+        // Gives whether the key was one that scrolls.
+        _scroll_panel(panel: PANEL, code: IO.KeyCode) -> bool is
+            let rows = _panel_rows - 1
+            let page = max(1, rows - 1)
+
+            case code
+            when IO.KeyCode.UP then panel.move(-1, rows)
+            when IO.KeyCode.DOWN then panel.move(1, rows)
+            when IO.KeyCode.PAGE_UP then panel.move(-page, rows)
+            when IO.KeyCode.PAGE_DOWN then panel.move(page, rows)
+            else return false
+            esac
+
+            return true
+        si
+
+        // A key for the program's input.
+        _type_input(panel: PANEL, key: IO.Key) is
+            if key.code == IO.KeyCode.ESCAPE \/ key.code == IO.KeyCode.F6 then
+                panel.has_keys = false
+            elif key.code == IO.KeyCode.F5 then
+                _run_program()
+            elif key.code == IO.KeyCode.ENTER then
+                panel.output.write_typed(panel.typed)
+                runner?.send(panel.typed)
+                panel.typed = ""
+            elif key.code == IO.KeyCode.BACKSPACE then
+                panel.typed = panel.typed.substring(0, Line.previous(panel.typed, panel.typed.length))
+            elif key.control /\ key.character == 'c' then
+                _stop()
+            elif key.control /\ key.character == 'd' then
+                runner?.end_input()
+                panel.has_keys = false
+            elif key.control /\ key.character == 'v' /\ !_copied.contains('\n') then
+                panel.typed = "{panel.typed}{_copied}"
+            elif _scroll_panel(panel, key.code) then
+                // It only scrolls.
+            elif let text = _text_of(key) then
+                panel.typed = "{panel.typed}{text}"
+            fi
+        si
+
+        // Takes what the program wrote. Gives whether there is something new to show.
+        _update_output() -> bool is
+            let panel = _panel
+            let runs = runner
+
+            if !panel? \/ panel.ending? \/ !runs? then
+                return false
+            fi
+
+            let count mut = 0
+
+            // Leave time for the keys if the program writes all the time.
+            while let part = runs.take() do
+                panel.output.write(part)
+                count = count + 1
+
+                if count == MAX_PARTS then
+                    return true
+                fi
+            od
+
+            if runs.is_running then
+                return count > 0
+            fi
+
+            let ending = runs.ending
+
+            panel.end(ending)
+
+            if let e: RunEnding.NOT_COMPILED = ending then
+                _go_to_error(panel.output)
+            fi
+
+            return true
+        si
+
+        // Goes to the first error that the compiler wrote.
+        _go_to_error(output: OUTPUT) is
+            if let error = output.lines |> find_map(l => ERRORS.read(l.text)) then
+                let path = IO.Path.get_full_path(IO.Path.combine(_folder, error.path))
+
+                if IO.File.exists(path) /\ _show(path) then
+                    view.jump(error.position)
+                    _message = error.message
+                fi
+            fi
         si
 
         // Asks for the names that the word at the cursor can be. The word starts at the same place while more of it is typed.
@@ -1328,7 +1527,10 @@ namespace Editing is
         si
 
         // The rows for the text. A list can be under it, and the last row of the screen is the status line.
-        _rows: int => _screen.rows - 1 - _list_rows
+        _rows: int => _screen.rows - 1 - _list_rows - _panel_rows
+
+        // The rows for the panel with its title. A list is in the same place, so the panel isn't shown while one is open.
+        _panel_rows: int => if _panel? /\ !_list? then _screen.rows / 2 else 0 fi
 
         // The rows for the list that is open, which leaves at least half of the screen for the text.
         _list_rows: int => if let list = _list then min(list.shown.count, _screen.rows / 2) else 0 fi
@@ -1384,6 +1586,14 @@ namespace Editing is
 
             let columns = _screen.columns
 
+            if let panel = _panel /\ _panel_rows > 0 then
+                let left_out = if panel.output.left_out > 0 then "the first {panel.output.left_out} lines aren't shown" else "" fi
+                let rows = panel.rows(_panel_rows - 1)
+
+                result.add(Drawing.status(panel.title, left_out, columns))
+                result.add_range(rows |> map(r => Drawing.choice(r.text, r.is_marked, columns)))
+            fi
+
             if let list = _list then
                 let left = "{list.title}: {list.typed}"
 
@@ -1402,7 +1612,12 @@ namespace Editing is
                 let suggested = if _is_suggested then end.length else 0 fi
 
                 result.add(Drawing.status(left, if _message.length > 0 then _message else hint fi, columns, left.length - suggested, left.length))
-                _screen.show(result, _rows, min(Line.column_of(left, left.length), columns - 1))
+                _screen.show(result, _screen.rows - 1, min(Line.column_of(left, left.length), columns - 1))
+            elif let panel = _panel /\ panel.has_keys then
+                let left = "Input: {Drawing.end_of(panel.typed, max(0, columns / 2 - 8))}"
+
+                result.add(Drawing.status(left, "Escape: back to the text", columns))
+                _screen.show(result, _screen.rows - 1, min(Line.column_of(left, left.length), columns - 1))
             else
                 let cursor = view.cursor
                 let column = Line.column_of(view.text[cursor.line], cursor.column)

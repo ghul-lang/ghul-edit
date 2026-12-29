@@ -41,6 +41,8 @@ lists the others.
 | Ctrl-Space | complete the name at the cursor |
 | Ctrl-E or F1 | describe the name at the cursor |
 | F2 | rename what the name at the cursor stands for |
+| F5 | save, compile and run the program |
+| F6 | type the program's input |
 | Ctrl-P or F8 | go to the next problem. Shift-F8 goes to the previous one |
 | Ctrl-K | open a list of actions, each with a letter that chooses it |
 | Ctrl-S | save |
@@ -130,6 +132,21 @@ project.
 The editor uses the compiler that `ghul build` uses. If it can't find the `ghul` command, it shows a message, and
 you can edit the file without the checks.
 
+## running the program
+
+F5 saves the project's files, then compiles and runs the program. What it writes goes in a panel under the text. If the file
+isn't in a project, the editor runs the file by itself. If the compiler finds an error, the editor goes to the first one.
+
+If there is a file `run.in` in the project's directory, the program reads its input from there. If not, you can type the input
+while the program runs: type a line and press Enter. Ctrl-D ends the input. Escape goes back to the text, and F6 goes to the input
+again.
+
+If there is a file `run.expected`, the editor compares it with what the program writes to its standard output. When the program ends,
+the panel says that the output is as expected, or marks the first line that isn't.
+
+Ctrl with the up or down arrow, Page Up or Page Down scrolls the panel. Escape stops the program, and closes the panel if the
+program has ended. The panel keeps only the last few thousand lines, but the editor compares all of the output.
+
 ## using it in a program
 
 `src/` is a source library that doesn't depend on Linux. Name it in your `ghul-project.json`, and the `ghul` command
@@ -144,7 +161,8 @@ fetches it and compiles it into your program:
 
 Your program implements `Editing.System`, which gives the editor the size of the screen. `command/main.ghul` and
 `command/linux.ghul` are an example. To have colors, set the editor's `palette` before you call `run`. To have errors and
-warnings, set its `analyzer`: `command/analyzer.ghul` is one that starts the compiler.
+warnings, set its `analyzer`: `command/analyzer.ghul` is one that starts the compiler. To run programs, set its `runner`:
+`command/runner.ghul` is one that uses the `ghul` command.
 
 To open another file while the editor runs, call its `open` method. If you call it with a directory, the editor lists the files.
 
