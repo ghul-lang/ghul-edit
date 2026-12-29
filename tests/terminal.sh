@@ -25,6 +25,20 @@ printf 'one\ntwo\none\n' | cmp - "$work/file" || fail "the file isn't what was t
 grep -q "ended with 0" "$work/screen" || fail "the editor didn't end well"
 if grep -qE -- "-(isig|icanon|echo)\b" "$work/screen"; then fail "the terminal wasn't put back"; fi
 
+# A click moves the cursor, a drag selects, and the reports are stopped at the end. A report that comes in two parts is one.
+printf 'one\ntwo\nthree\n' > "$work/file"
+mouse() {
+    sleep 0.5
+    for part in '\033[<0;2;2M' '\033[<0;2;2m' 'X' '\033[<0;1' ';3M\033[<32;4;3M\033[<0;4;3m' 'Y' '\033[<65;1;1M' '\023' '\021'; do printf "$part"; sleep 0.2; done
+}
+mouse | script -qec "stty rows 12 cols 50; TERM=xterm '$edit' '$work/file'" "$work/screen" > /dev/null
+
+printf 'one\ntXwo\nYee\n' | cmp - "$work/file" || fail "the mouse didn't do what it should"
+[[ "$(grep -aoE $'\033\\[\\?100[026][hl]' "$work/screen" | tr -d '\033' | tr '\n' ' ')" == "[?1000h [?1002h [?1006h [?1006l [?1002l [?1000l " ]] || fail "the mouse's reports weren't started and stopped"
+
+mouse | script -qec "stty rows 12 cols 50; TERM=xterm EDIT_MOUSE=none '$edit' '$work/file'" "$work/screen" > /dev/null
+if grep -aqE $'\033\\[\\?100[026]h' "$work/screen"; then fail "the mouse was used"; fi
+
 # The compiler finds the mistake in a file without a project.
 printf 'use default\nwrite_line("{[1].cont}")\n[1]' > "$work/file.ghul"
 {
@@ -74,7 +88,8 @@ printf 'name?\nhello xé\n' > "$work/runs/run.expected"
 {
     sleep 0.5; printf '\033[15~'
     for i in $(seq 300); do if grep -q "name?" <(tail -c 300 "$work/screen"); then break; fi; sleep 0.2; done
-    sleep 0.5; printf 'xé\r'
+    # The program doesn't get the mouse's reports.
+    sleep 0.5; printf 'x\033[<64;3;9Mé\r'
     for i in $(seq 100); do if grep -q "The output is as expected" "$work/screen"; then break; fi; sleep 0.2; done
     printf '\021'
 } | script -qfec "stty rows 12 cols 90; '$edit' '$work/runs/a.ghul'" "$work/screen" > /dev/null

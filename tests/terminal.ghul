@@ -1,6 +1,10 @@
 use default
+use IO.Input
 use IO.Key
 use IO.KeyCode
+use IO.MouseAction
+use IO.MouseButton
+use IO.MouseEvent
 
 // A terminal of a size, that keeps what is written to it as cells.
 class TERMINAL(columns: int public, rows: int public) is
@@ -15,6 +19,9 @@ class TERMINAL(columns: int public, rows: int public) is
 
     row: int
     column: int
+
+    /// Whether the last rows were shown without the cursor.
+    is_cursor_hidden: bool
 
     /// How many times it was written to.
     writes: int
@@ -34,6 +41,10 @@ class TERMINAL(columns: int public, rows: int public) is
         let i mut = 0
 
         writes = writes + 1
+
+        if text.contains("\u001B[?25l") then
+            is_cursor_hidden = !text.contains("\u001B[?25h")
+        fi
 
         while i < text.length do
             if text[i] == '\u001B' then
@@ -113,7 +124,7 @@ class TERMINAL(columns: int public, rows: int public) is
 si
 
 // Keys that are pressed one after another. A null is a pause.
-class PRESSED(keys: LIST[Key?], before_end: () -> void): Editing.Keys is
+class PRESSED(keys: LIST[Input?], before_end: () -> void): Editing.Keys is
     _keys
     _before_end
     _next: int
@@ -126,7 +137,7 @@ class PRESSED(keys: LIST[Key?], before_end: () -> void): Editing.Keys is
 
     is_at_end: bool => _next >= _keys.count
 
-    read(wait_ms: int) -> Key? is
+    read(wait_ms: int) -> Input? is
         if _next >= _keys.count then
             if !_is_ended then
                 _is_ended = true
@@ -152,7 +163,7 @@ si
 
 // Keys, and then a wait for as long as the editor asks for it, up to three seconds. Another program changes the file at the start of
 // that.
-class WAITING(keys: LIST[Key?], change: () -> void): Editing.Keys is
+class WAITING(keys: LIST[Input?], change: () -> void): Editing.Keys is
     _pressed: PRESSED
     _change
     _time: Time.Stopwatch?
@@ -163,7 +174,7 @@ class WAITING(keys: LIST[Key?], change: () -> void): Editing.Keys is
 
     _is_at_end: bool => _pressed.is_at_end
 
-    read(wait_ms: int) -> Key? is
+    read(wait_ms: int) -> Input? is
         if !_is_at_end then
             return _pressed.read(wait_ms)
         elif !_time? then
@@ -192,7 +203,7 @@ class PLACE: Editing.System is
 si
 
 // What an editor did with a file and some keys.
-class SESSION(content: string?, keys: LIST[Key?], extension: string, analyzer: Editing.Analyzer?) is
+class SESSION(content: string?, keys: LIST[Input?], extension: string, analyzer: Editing.Analyzer?) is
     path: string
     terminal: TERMINAL
     editor: Editing.EDITOR
@@ -255,11 +266,11 @@ key_for(c: char) -> Key =>
     else Key(KeyCode.CHARACTER, c, false, false, false) fi
 
 // Text typed slowly, with a pause after each key.
-typed(text: string) -> LIST[Key?] is
-    let result = LIST[Key?]()
+typed(text: string) -> LIST[Input?] is
+    let result = LIST[Input?]()
 
     for c in text do
-        result.add(key_for(c))
+        result.add(Input.KEY(key_for(c)))
         result.add(null)
     od
 
@@ -267,11 +278,14 @@ typed(text: string) -> LIST[Key?] is
 si
 
 // Text that comes all at once.
-pasted(text: string) -> LIST[Key?] is
-    let result = LIST[Key?]()
+pasted(text: string) -> LIST[Input?] => pasted_keys(text |> map(c => key_for(c)) |> list())
 
-    for c in text do
-        result.add(key_for(c))
+// Keys that come all at once.
+pasted_keys(keys: Key[]) -> LIST[Input?] is
+    let result = LIST[Input?]()
+
+    for k in keys do
+        result.add(Input.KEY(k))
     od
 
     result.add(null)
@@ -280,19 +294,33 @@ pasted(text: string) -> LIST[Key?] is
 si
 
 // Keys pressed slowly.
-pressed(keys: Key[]) -> LIST[Key?] is
-    let result = LIST[Key?]()
+pressed(keys: Key[]) -> LIST[Input?] is
+    let result = LIST[Input?]()
 
     for k in keys do
-        result.add(k)
+        result.add(Input.KEY(k))
         result.add(null)
     od
 
     return result
 si
 
-all(parts: LIST[Key?][]) -> LIST[Key?] is
-    let result = LIST[Key?]()
+// What the mouse did at rows and columns from 0, slowly.
+moused(events: (action: MouseAction, row: int, column: int)[]) -> LIST[Input?] is
+    let result = LIST[Input?]()
+
+    for (action, row, column) in events do
+        let button = if action == MouseAction.WHEEL_UP \/ action == MouseAction.WHEEL_DOWN then MouseButton.NONE else MouseButton.LEFT fi
+
+        result.add(Input.MOUSE(MouseEvent(action, button, row, column, false, false, false)))
+        result.add(null)
+    od
+
+    return result
+si
+
+all(parts: LIST[Input?][]) -> LIST[Input?] is
+    let result = LIST[Input?]()
 
     for part in parts do
         result.add_range(part)

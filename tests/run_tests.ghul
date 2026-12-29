@@ -63,7 +63,7 @@ compared(expected: string, parts: RUN_TEXT[]) -> Editing.OUTPUT is
 si
 
 // An editor with a file, `run.in` and `run.expected` in a folder.
-class RUNNING(source: string, input: string?, expected: string?, runner: RUNNER, keys: LIST[IO.Key?]) is
+class RUNNING(source: string, input: string?, expected: string?, runner: RUNNER, keys: LIST[IO.Input?]) is
     terminal: TERMINAL
     folder: string
 
@@ -111,7 +111,7 @@ class RUNNING(source: string, input: string?, expected: string?, runner: RUNNER,
     [row: int]: string => terminal[row].replace("[", "").replace("]", "").trim()
 si
 
-run_it: LIST[IO.Key?] => pressed([plain(KeyCode.F5)])
+run_it: LIST[IO.Input?] => pressed([plain(KeyCode.F5)])
 
 @test()
 output_is_compared_with_what_is_expected() is

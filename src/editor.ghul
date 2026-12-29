@@ -42,6 +42,10 @@ namespace Editing is
 
         NEW_FILE: string static => "new file"
 
+        // How far the wheel scrolls in one step, and how far a selection scrolls to the side at the edge of the screen.
+        ROWS_FOR_WHEEL: int static => 3
+        COLUMNS_FOR_DRAG: int static => 4
+
         // A key that comes this soon after Enter was pasted, not typed.
         PASTE_WAIT: int static => 15
 
@@ -75,6 +79,9 @@ namespace Editing is
 
         /// Runs the program, or null if the editor can't. Set it before `run`.
         runner: Runner? public
+
+        /// Whether the editor uses the mouse, if the terminal can report it. It does unless you change this before `run`.
+        uses_mouse: bool public
 
         /// Called with the path of a file before the editor opens it beside the ones that are open. It returns null, or a message that says
         /// why the editor can't open it, such as a lack of memory. Set it before `run`.
@@ -142,15 +149,19 @@ namespace Editing is
         _is_quitting: bool
         _is_done: bool
 
+        // Whether the left button was pressed in the text, and is still down.
+        _is_dragging: bool
+
         // The files and folders that `open` was called for, which aren't shown yet.
         _to_open: LIST[string]
 
-        // A key that was read too soon, and the first half of a character that comes as two keys.
-        _held: IO.Key?
+        // What was read too soon, and the first half of a character that comes as two keys.
+        _held: IO.Input?
         _half: char?
 
         init(..) is
             _screen = SCREEN(write)
+            uses_mouse = true
 
             let path = IO.Path.get_full_path(document.path)
 
@@ -311,24 +322,28 @@ namespace Editing is
             _screen.open()
 
             try
+                if uses_mouse then
+                    _keys.start_mouse()
+                fi
+
                 _draw()
 
                 while !_is_done do
-                    if let key = _wait() then
-                        _press(key)
+                    if let input = _wait() then
+                        _take(input)
 
                         // Whatever is already waiting comes before the screen, so a paste is drawn once.
                         while !_is_done /\ (_held? \/ _keys.is_waiting) do
                             if let more = _read(0) then
-                                _press(more)
+                                _take(more)
                             else
                                 break
                             fi
                         od
                     elif _keys.is_waiting then
-                        // A key came just after the wait, or the input has ended.
+                        // Something came just after the wait, or the input has ended.
                         if let late = _read(0) then
-                            _press(late)
+                            _take(late)
                         else
                             return
                         fi
@@ -340,13 +355,14 @@ namespace Editing is
                     _draw()
                 od
             finally
+                _keys.stop_mouse()
                 _stop()
                 _screen.close()
             yrt
         si
 
-        // Waits for a key, and gives null if there is something else to show or the size should be read.
-        _wait() -> IO.Key? is
+        // Waits for a key or the mouse, and gives null if there is something else to show or the size should be read.
+        _wait() -> IO.Input? is
             let left mut = WAIT
 
             _ask_call()
@@ -359,8 +375,8 @@ namespace Editing is
                 let is_waiting = (_checks? /\ _checks.is_waiting) \/ (_panel? /\ !_panel.ending?)
                 let time = if is_waiting then REPLY_WAIT else left fi
 
-                if let key = _read(time) then
-                    return key
+                if let input = _read(time) then
+                    return input
                 elif _keys.is_waiting then
                     return null
                 fi
@@ -414,7 +430,7 @@ namespace Editing is
             return true
         si
 
-        _read(wait_ms: int) -> IO.Key? is
+        _read(wait_ms: int) -> IO.Input? is
             if let held = _held then
                 _held = null
                 return held
@@ -427,6 +443,92 @@ namespace Editing is
             let (columns, rows) = _system.size() ?? (columns = 80, rows = 24)
 
             _screen.resize(max(columns, 10), max(rows, 2))
+        si
+
+        _take(input: IO.Input) is
+            case input
+            when pressed: IO.Input.KEY then _press(pressed.key)
+            when mouse: IO.Input.MOUSE then
+                try
+                    _use_mouse(mouse.event)
+                catch e: DocumentException
+                    _tell(e.message)
+                yrt
+            esac
+        si
+
+        _use_mouse(event: IO.MouseEvent) is
+            case event.action
+            when IO.MouseAction.WHEEL_UP then _turn_wheel(event.row, -ROWS_FOR_WHEEL)
+            when IO.MouseAction.WHEEL_DOWN then _turn_wheel(event.row, ROWS_FOR_WHEEL)
+            when IO.MouseAction.RELEASE then _is_dragging = false
+            when IO.MouseAction.DRAG then
+                if _is_dragging then
+                    _drag(event.row, min(event.column, _screen.columns - 1))
+                fi
+            when IO.MouseAction.PRESS then
+                if event.button == IO.MouseButton.LEFT then
+                    _click(event)
+                fi
+            esac
+        si
+
+        // Scrolls what is under the pointer.
+        _turn_wheel(row: int, count: int) is
+            if let list = _list then
+                list.move(count)
+            elif row >= _rows /\ row < _rows + _panel_rows then
+                _panel!.move(count, _panel_rows - 1)
+            else
+                _names = null
+                _about = null
+                view.scroll_by(count, 0)
+            fi
+        si
+
+        _click(event: IO.MouseEvent) is
+            _is_dragging = false
+
+            if let list = _list then
+                if event.row >= _rows /\ event.row < _rows + _list_rows then
+                    _run(list.at(event.row - _rows))
+                fi
+            elif _question? then
+                // The question comes first.
+            elif event.row < _rows then
+                _message = ""
+                _names = null
+                _about = null
+                _is_dragging = true
+
+                if let panel = _panel then
+                    panel.has_keys = false
+                fi
+
+                view.move_to_shown(event.row, min(event.column, _screen.columns - 1), event.shift)
+            elif event.row < _rows + _panel_rows then
+                _go_to_panel()
+            fi
+        si
+
+        // Selects as far as the pointer. At an edge of the text it also scrolls.
+        _drag(row: int, column: int) is
+            let down =
+                if row >= _rows then 1
+                elif row == 0 /\ view.anchor.line > view.top then -1
+                else 0 fi
+
+            let shown = min(row, _rows - 1)
+            let line = min(view.top + shown, view.text.count - 1)
+            let length = Line.column_of(view.text[line], view.text[line].length)
+
+            let right =
+                if column == 0 /\ view.left > 0 then -COLUMNS_FOR_DRAG
+                elif column == _screen.columns - 1 /\ length > view.left + column then COLUMNS_FOR_DRAG
+                else 0 fi
+
+            view.scroll_by(down, right)
+            view.move_to_shown(shown, column, true)
         si
 
         _press(key: IO.Key) is
@@ -494,17 +596,17 @@ namespace Editing is
 
             text.append(first)
 
-            let key: IO.Key? mut = next
+            let input: IO.Input? mut = next
 
-            while let k = key do
-                if let more = _text_of(k) then
+            while let i = input do
+                if let pressed: IO.Input.KEY = i, more = _text_of(pressed.key) then
                     text.append(more)
                 elif !_half? then
-                    _held = k
+                    _held = i
                     break
                 fi
 
-                key = _keys.read(0)
+                input = _keys.read(0)
             od
 
             let all = text.to_string()
@@ -1666,6 +1768,10 @@ namespace Editing is
         si
 
         _draw() is
+            if _names? \/ _about? then
+                view.follow()
+            fi
+
             view.scroll(_screen.columns, _rows)
 
             let result = LIST(Drawing.rows(view, _screen.columns, _rows, line => _colors(line), _box()))
@@ -1720,7 +1826,7 @@ namespace Editing is
                     result.add(Drawing.status(if message.length > 0 then "{name}  {message}" else name fi, summary, columns))
                 fi
 
-                _screen.show(result, cursor.line - view.top, column - view.left)
+                _screen.show(result, if view.is_cursor_shown then cursor.line - view.top else -1 fi, column - view.left)
             fi
         si
 

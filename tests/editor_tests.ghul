@@ -1,9 +1,9 @@
 use default
 use IO.KeyCode
 
-run(content: string?, parts: LIST[IO.Key?][]) -> SESSION => SESSION(content, all(parts), "", null)
+run(content: string?, parts: LIST[IO.Input?][]) -> SESSION => SESSION(content, all(parts), "", null)
 
-save: LIST[IO.Key?] => pressed([control('s')])
+save: LIST[IO.Input?] => pressed([control('s')])
 
 @test()
 a_file_is_shown_with_its_status() is
@@ -42,7 +42,7 @@ enter_keeps_the_indentation_but_a_paste_has_its_own() is
     assert run("    a", [pressed([plain(KeyCode.END)]), pasted("\n  b\n  c"), save]).saved() =~ "    a\n  b\n  c"
 
     // Enter with a key that doesn't type anything close behind it.
-    assert run("    a", [LIST[IO.Key?]([plain(KeyCode.END), plain(KeyCode.ENTER), plain(KeyCode.UP), null]), save]).saved() =~ "    a\n    "
+    assert run("    a", [pasted_keys([plain(KeyCode.END), plain(KeyCode.ENTER), plain(KeyCode.UP)]), save]).saved() =~ "    a\n    "
 si
 
 @test()
@@ -192,7 +192,7 @@ si
 @test()
 nothing_is_written_while_nothing_changes() is
     let s = run("a", [])
-    let t = run("a", [repeat[IO.Key?](null, 4) |> LIST()])
+    let t = run("a", [repeat[IO.Input?](null, 4) |> LIST()])
 
     assert t.terminal.writes == s.terminal.writes
     s.saved()
@@ -200,7 +200,7 @@ nothing_is_written_while_nothing_changes() is
 si
 
 // What the screen has after some keys and then a change to the file by another program, and what the file has at the end.
-changed_outside(content: string, keys: LIST[IO.Key?], change: (string) -> void) -> (shown: string[], file: string) is
+changed_outside(content: string, keys: LIST[IO.Input?], change: (string) -> void) -> (shown: string[], file: string) is
     let path = IO.Path.get_temp_file_name()
     let place = PLACE()
     let terminal = TERMINAL(60, 6)
