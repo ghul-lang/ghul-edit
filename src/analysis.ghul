@@ -81,6 +81,9 @@ namespace Editing is
         _files: LIST[CHECKED_FILE]
         _shown: CHECKED_FILE
 
+        // The library's file that is shown in place of that one, or null. The analyzer has read it itself, so its text isn't sent.
+        _library: CHECKED_FILE?
+
         // The files whose text was in the last request.
         _sent: LIST[CHECKED_FILE]
 
@@ -131,13 +134,13 @@ namespace Editing is
         unavailable: string?
 
         /// The path of the file that is shown.
-        path: string => _shown.path
+        path: string => (_library ?? _shown).path
 
         /// What the compiler reports about the file that is shown, in the order of the lines. It can be about the text as it was a
         /// moment ago, or before the analyzer became unavailable.
-        problems: LIST[ANALYSIS_PROBLEM] => _shown.problems
+        problems: LIST[ANALYSIS_PROBLEM] => (_library ?? _shown).problems
 
-        _text: TEXT => _shown.text
+        _text: TEXT => (_library ?? _shown).text
 
         /// Makes it for the first file, which is shown.
         init(analyzer: Analyzer, path: string, text: TEXT) is
@@ -156,6 +159,8 @@ namespace Editing is
         /// - path: its whole path
         /// - text: what is in it
         show(path: string, text: TEXT) is
+            _library = null
+
             if let known = _files |> find(f => f.path =~ path) then
                 _shown = known
             else
@@ -164,6 +169,12 @@ namespace Editing is
                 _closed.remove_all(c => c.path =~ path)
             fi
         si
+
+        /// Shows a file of a library that the program uses. You can ask about places in it, but it isn't checked.
+        ///
+        /// - path: its whole path, as the analyzer gave it
+        /// - text: what is in it
+        show_library(path: string, text: TEXT) is _library = CHECKED_FILE(path, text); si
 
         /// Forgets the text of a file, and gives the analyzer what the file has on the disk. If the file is shown, call `show` for
         /// another one after this.

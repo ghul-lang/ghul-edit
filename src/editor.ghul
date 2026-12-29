@@ -63,6 +63,12 @@ namespace Editing is
         // Where the cursor was each time before it went to a declaration.
         _places: LIST[(path: string, position: Position)]
 
+        // Where it was each time before it went back from there.
+        _later_places: LIST[(path: string, position: Position)]
+
+        // What the files of libraries are called that the analyzer has named, by their paths.
+        _libraries: MAP[string, string]
+
         // The files whose changes the user doesn't want to save, while quitting.
         _dropped: SET[OPEN_FILE]
 
@@ -91,8 +97,8 @@ namespace Editing is
         // What the compiler says about the files that it checks, or null while none of those has been opened.
         _checks: ANALYSIS?
 
-        // The same, but null if the compiler doesn't check the file that is shown.
-        _analysis: ANALYSIS? => if _file.is_checked then _checks else null fi
+        // The same, but null if the compiler doesn't know the file that is shown.
+        _analysis: ANALYSIS? => if _file.is_checked \/ _file.library_name? then _checks else null fi
 
         // The list that is open.
         _list: CHOICES?
@@ -175,8 +181,10 @@ namespace Editing is
             let path = IO.Path.get_full_path(document.path)
 
             _folder = FOLDER.project_of(path) ?? IO.Path.get_directory_name(path) ?? "/"
-            _files = LIST[OPEN_FILE]([OPEN_FILE(document, COLORING.can_color(path))])
+            _files = LIST[OPEN_FILE]([OPEN_FILE(document, COLORING.can_color(path), null)])
             _places = LIST[(path: string, position: Position)]()
+            _later_places = LIST[(path: string, position: Position)]()
+            _libraries = MAP[string, string]()
             _dropped = SET[OPEN_FILE]()
             _to_open = LIST[string]()
             _typed = ""
@@ -234,7 +242,7 @@ namespace Editing is
         si
 
         _choice(file: OPEN_FILE) -> CHOICE =>
-            CHOICE(null, _name_of(file), if file.view.text.is_changed then "* open" else "open" fi, () => _choose_file(file.path))
+            CHOICE(null, _name_of(file), if file.view.text.is_changed then "* open" elif file.library_name? then "read-only" else "open" fi, () => _choose_file(file.path))
 
         // The choice for a path that was typed, if the list doesn't have that.
         _other_file(typed: string) -> CHOICE? is
@@ -250,8 +258,8 @@ namespace Editing is
             return CHOICE(null, typed, if IO.File.exists(path) then "" else NEW_FILE fi, () => _choose_file(path))
         si
 
-        // What a file is called: its path in the project.
-        _name_of(file: OPEN_FILE) -> string => FOLDER.name_in(_folder, file.path)
+        // What a file is called: its path in the project, or in its library.
+        _name_of(file: OPEN_FILE) -> string => file.library_name ?? FOLDER.name_in(_folder, file.path)
 
         _choose_file(path: string) is
             let _ = _show(path)
@@ -300,7 +308,9 @@ namespace Editing is
 
         _open_file(document: DOCUMENT) -> OPEN_FILE is
             let path = document.path
-            let result = OPEN_FILE(document, COLORING.can_color(path) /\ (FOLDER.has(_folder, path) \/ _is_other(path)))
+            let library = if _libraries.contains_key(path) then _libraries[path] else null fi
+            let is_checked = !library? /\ COLORING.can_color(path) /\ (FOLDER.has(_folder, path) \/ _is_other(path))
+            let result = OPEN_FILE(document, is_checked, library)
 
             result.color(palette)
 
@@ -312,6 +322,10 @@ namespace Editing is
 
         // Has the compiler check the file that is shown, if it is one that it checks.
         _check() is
+            if _file.library_name? then
+                _checks?.show_library(_file.path, view.text)
+            fi
+
             if !_file.is_checked then
                 return
             fi
@@ -515,6 +529,11 @@ namespace Editing is
                 fi
 
                 view.move_to_shown(event.row, min(event.column, _screen.columns - 1), event.shift)
+
+                if event.control then
+                    _is_dragging = false
+                    _go_to_declaration()
+                fi
             elif event.row < _rows + _panel_rows then
                 _go_to_panel()
             fi
@@ -727,13 +746,17 @@ namespace Editing is
             when IO.KeyCode.PAGE_UP then view.move_lines(-page, key.shift)
             when IO.KeyCode.PAGE_DOWN then view.move_lines(page, key.shift)
             when IO.KeyCode.LEFT then
-                if view.is_selected /\ !key.shift /\ !key.control then
+                if key.alt then
+                    _go_back()
+                elif view.is_selected /\ !key.shift /\ !key.control then
                     view.move(view.from, false)
                 else
                     view.move(view.before(key.control), key.shift)
                 fi
             when IO.KeyCode.RIGHT then
-                if view.is_selected /\ !key.shift /\ !key.control then
+                if key.alt then
+                    _go_forward()
+                elif view.is_selected /\ !key.shift /\ !key.control then
                     view.move(view.to, false)
                 else
                     view.move(view.after(key.control), key.shift)
@@ -790,10 +813,12 @@ namespace Editing is
             when 'q' then
                 _dropped.clear()
                 _quit()
-            when 'r' then _look_for(Question.REPLACE)
+            when 'r' then _replace()
             when 's' then _save()
             when 'u' then _find_uses()
             when 'v' then
+                view.text.check_can_change()
+
                 let pasted = _pasted()
 
                 if _is_line /\ !view.is_selected /\ pasted =~ _copied then
@@ -825,7 +850,8 @@ namespace Editing is
             CHOICE('f', "Open a file", "Ctrl-O", () => list_files()),
             CHOICE('d', "Go to the declaration", "Ctrl-D, F12", () => _go_to_declaration()),
             CHOICE('u', "Uses of the name", "Ctrl-U, Shift-F12", () => _find_uses()),
-            CHOICE('b', "Go back", "Ctrl-B", () => _go_back()),
+            CHOICE('b', "Go back", "Ctrl-B, Alt-Left", () => _go_back()),
+            CHOICE('s', "Go forward again", "Alt-Right", () => _go_forward()),
             CHOICE('c', "Complete the name", "Ctrl-Space", () => _complete()),
             CHOICE('e', "Describe the name", "Ctrl-E, F1", () => _describe()),
             CHOICE('p', "Next problem", "Ctrl-P, F8", () => _next_problem(false)),
@@ -835,7 +861,7 @@ namespace Editing is
             CHOICE('i', "Format the file", "", () => _format()),
             CHOICE('h', "Comment or uncomment", "Ctrl-/", () => _comment()),
             CHOICE('m', "Go to the matching end", "Ctrl-]", () => _go_to_match()),
-            CHOICE('r', "Replace", "Ctrl-R", () => _look_for(Question.REPLACE)),
+            CHOICE('r', "Replace", "Ctrl-R", () => _replace()),
             CHOICE('a', "Save as another file", "", () => _ask(Question.SAVE_AS, _name_of(_file))),
             CHOICE('w', "Close the file", "Ctrl-W", () => _close()),
             CHOICE('x', "Run the program", "F5", () => _run_program()),
@@ -1091,6 +1117,8 @@ namespace Editing is
 
         // Asks for the names that the word at the cursor can be. The word starts at the same place while more of it is typed.
         _complete() is
+            view.text.check_can_change()
+
             if let analysis = _to_ask() then
                 let cursor = view.cursor
                 let line = view.text[cursor.line]
@@ -1230,7 +1258,9 @@ namespace Editing is
         si
 
         _show_uses(name: string, places: LIST[(path: string, position: Position)]) is
-            let here = places |> filter(p => _is_own(p.path)) |> LIST()
+            // In a library's file, those in libraries come after the project's own.
+            let others = if _file.library_name? then places |> filter(p => !_is_own(p.path)) else [] fi
+            let here = places |> filter(p => _is_own(p.path)) |> cat(others) |> LIST()
 
             _message = ""
 
@@ -1251,7 +1281,7 @@ namespace Editing is
                 let source = sources[place.path]
                 let line = if place.position.line < source.count then source[place.position.line].trim() else "" fi
 
-                return "{FOLDER.name_in(_folder, place.path)}:{place.position.line + 1}: {line}"
+                return "{_name_in(place.path)}:{place.position.line + 1}: {line}"
             si
 
             _list = CHOICES("{here.count} {if here.count == 1 then "use" else "uses" fi} of {name}", [
@@ -1279,6 +1309,8 @@ namespace Editing is
 
         // Has the compiler format the file. It doesn't change a file with a syntax error.
         _format() is
+            view.text.check_can_change()
+
             if let analysis = _to_ask() then
                 let source = view.text.read()
 
@@ -1305,6 +1337,8 @@ namespace Editing is
         si
 
         _comment() is
+            view.text.check_can_change()
+
             if let mark = Blocks.comment_mark(_file.path) then
                 view.comment(mark)
             else
@@ -1350,49 +1384,73 @@ namespace Editing is
         si
 
         _show_declarations(places: LIST[(path: string, position: Position)]) is
-            // The project's own come before those in libraries.
-            let here = places |> filter(p => _is_own(p.path)) |> LIST()
+            // Those in libraries are only for a name that the project doesn't declare.
+            let own = places |> filter(p => _is_own(p.path)) |> LIST()
+            let here = if own.count > 0 then own else places fi
 
             _message = ""
 
             if places.count == 0 then
                 _message = "there isn't a declaration to go to"
-            elif here.count == 0 then
-                _message = "this is declared in a library"
             elif here.count == 1 then
                 _go_to(here[0])
             else
                 _list = CHOICES("Declarations", [
-                    CHOICE(null, "{FOLDER.name_in(_folder, p.path)}:{p.position.line + 1}", "", () => _go_to(p))
+                    CHOICE(null, "{_name_in(p.path)}:{p.position.line + 1}", "", () => _go_to(p))
                     for p in here
                 ], false)
             fi
         si
 
         // Whether a file is one of the project's, and not a library's.
-        _is_own(path: string) -> bool => (_files |> any(f => f.path =~ path)) \/ FOLDER.has(_folder, path) \/ _is_other(path)
+        _is_own(path: string) -> bool =>
+            !_libraries.contains_key(path) /\ ((_files |> any(f => f.path =~ path)) \/ FOLDER.has(_folder, path) \/ _is_other(path))
+
+        // What to call a file that the analyzer has named. If it is a library's, it can only be read from now on.
+        _name_in(path: string) -> string is
+            if _is_own(path) then
+                return FOLDER.name_in(_folder, path)
+            elif !_libraries.contains_key(path) then
+                _libraries[path] = FOLDER.name_in_library(path)
+            fi
+
+            return _libraries[path]
+        si
 
         _go_to(place: (path: string, position: Position)) is
             let from = (path = _file.path, position = view.cursor)
+            let name = _name_in(place.path)
 
-            if _show(place.path) then
+            // Opening it as a new file would only hide that the library isn't there.
+            if !_is_own(place.path) /\ !IO.File.exists(place.path) then
+                _message = "this is declared in {name}, which can't be read"
+            elif _show(place.path) then
                 _places.add(from)
+                _later_places.clear()
                 view.jump(place.position)
             fi
         si
 
         // Goes back to where the cursor was before it went to a declaration.
-        _go_back() is
-            if _places.count == 0 then
-                _message = "there isn't a place to go back to"
+        _go_back() is _return(_places, _later_places, "there isn't a place to go back to") si
+
+        // Goes to where the cursor was before it went back.
+        _go_forward() is _return(_later_places, _places, "there isn't a place to go forward to") si
+
+        // Goes to the last of some places, and adds the one that the cursor leaves to the others.
+        _return(places: LIST[(path: string, position: Position)], others: LIST[(path: string, position: Position)], otherwise: string) is
+            if places.count == 0 then
+                _message = otherwise
                 return
             fi
 
-            let place = _places[_places.count - 1]
+            let place = places[places.count - 1]
+            let from = (path = _file.path, position = view.cursor)
 
-            _places.remove_at(_places.count - 1)
+            places.remove_at(places.count - 1)
 
             if _show(place.path) then
+                others.add(from)
                 view.jump(place.position)
             fi
         si
@@ -1551,6 +1609,8 @@ namespace Editing is
         si
 
         _save() is
+            view.text.check_can_change()
+
             if _document.is_changed_outside() then
                 _ask(Question.SAVE_OVER, "")
             else
@@ -1598,7 +1658,8 @@ namespace Editing is
             _close_details()
             _message = "saved"
 
-            if !before.reload() then
+            // A library's file never has changes to drop.
+            if !before.library_name? /\ !before.reload() then
                 _files.remove(before)
             fi
         si
@@ -1633,6 +1694,11 @@ namespace Editing is
         _look_for(question: Question) is
             _start = view.from
             _ask(question, if view.is_selected /\ view.from.line == view.to.line then view.selected else "" fi)
+        si
+
+        _replace() is
+            view.text.check_can_change()
+            _look_for(Question.REPLACE)
         si
 
         _ask(question: Question, typed: string) is
@@ -2047,16 +2113,28 @@ namespace Editing is
             else
                 let cursor = view.cursor
                 let column = Line.column_of(view.text[cursor.line], cursor.column)
-                let name = "{_name_of(_file)}{if view.text.is_changed then " *" else "" fi}"
                 let summary = _summary(cursor.line, column)
+                let call = if _message.length == 0 then _call else null fi
+                let message = if _message.length > 0 then _message else _analysis?.unavailable ?? _problem_at(cursor.line) fi
 
-                if let call = _call /\ _message.length == 0 then
+                let name =
+                    if _file.library_name? then
+                        let mark = " [read-only]"
+                        let shown = if call? then call.text.length else message.length fi
+
+                        // The path of a library's file can be long, so it only gets what the rest of the row leaves.
+                        let room = columns - mark.length - shown - summary.length - 4
+
+                        "{Drawing.end_of(_name_of(_file), max(room, columns / 4))}{mark}"
+                    else
+                        "{_name_of(_file)}{if view.text.is_changed then " *" else "" fi}"
+                    fi
+
+                if call? then
                     let start = name.length + 2
 
                     result.add(Drawing.status("{name}  {call.text}", summary, columns, start + call.from, start + call.to))
                 else
-                    let message = if _message.length > 0 then _message else _analysis?.unavailable ?? _problem_at(cursor.line) fi
-
                     result.add(Drawing.status(if message.length > 0 then "{name}  {message}" else name fi, summary, columns))
                 fi
 

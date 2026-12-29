@@ -279,6 +279,7 @@ si
 
 plain(code: KeyCode) -> Key => Key(code, '\u0000', false, false, false)
 shift(code: KeyCode) -> Key => Key(code, '\u0000', true, false, false)
+alt(code: KeyCode) -> Key => Key(code, '\u0000', false, false, true)
 control(code: KeyCode) -> Key => Key(code, '\u0000', false, true, false)
 control(character: char) -> Key => Key(KeyCode.CHARACTER, character, false, true, false)
 
@@ -340,6 +341,13 @@ moused(events: (action: MouseAction, row: int, column: int)[]) -> LIST[Input?] i
 
     return result
 si
+
+// A click with Ctrl held.
+control_clicked(row: int, column: int) -> LIST[Input?] =>
+    LIST[Input?]([
+        Input.MOUSE(MouseEvent(action, MouseButton.LEFT, row, column, false, true, false))
+        for action in [MouseAction.PRESS, MouseAction.RELEASE]
+    ])
 
 all(parts: LIST[Input?][]) -> LIST[Input?] is
     let result = LIST[Input?]()

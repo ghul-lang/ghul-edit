@@ -6,7 +6,8 @@ namespace Editing is
     ///
     /// - document: the file
     /// - is_checked: whether the compiler checks it with the project
-    class OPEN_FILE(document: DOCUMENT public, is_checked: bool public) is
+    /// - library_name: what to call a file of a library, which can't be changed, or null for any other file
+    class OPEN_FILE(document: DOCUMENT public, is_checked: bool public, library_name: string? public) is
         // How long to wait before looking again whether another program has changed the file, in milliseconds. It is longer for a
         // file that takes long to read: at most a hundredth of the time goes to that.
         WAIT: long static => 1000L
@@ -36,6 +37,10 @@ namespace Editing is
             _time = Time.Stopwatch.start_new()
             _wait = WAIT
 
+            if library_name? then
+                document.text.locked = "you can't change a library's file"
+            fi
+
             // A file that is indented with tabs, such as a makefile, gets more of them.
             tab = if 0..document.text.count |> any(i => document.text[i].starts_with('\t')) then "\t" else "    " fi
         si
@@ -58,11 +63,11 @@ namespace Editing is
         si
 
         /// Loads the file again if another program has changed it, when it's time to look. It does nothing while the text has
-        /// changes that aren't saved: then the user is asked when saving.
+        /// changes that aren't saved: then the user is asked when saving. It doesn't load a library's file again.
         ///
         /// Gives whether the text has changed. Throws a `DocumentException` if the new content can't be loaded.
         look() -> bool is
-            if _time.elapsed_milliseconds < _wait \/ view.text.is_changed then
+            if library_name? \/ _time.elapsed_milliseconds < _wait \/ view.text.is_changed then
                 return false
             fi
 

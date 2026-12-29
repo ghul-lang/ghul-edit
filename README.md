@@ -39,8 +39,9 @@ lists the others.
 | Ctrl-W | close the file. If it's the only one, the editor quits |
 | Ctrl-/ | make the selected lines comments, or uncomment them |
 | Ctrl-] | go to the matching bracket. In a `.ghul` file this also goes from `is` to `si`, from `if` to `fi`, and so on |
-| Ctrl-D or F12 | go to the declaration of the name at the cursor |
-| Ctrl-B | go back to where you were before that |
+| Ctrl-D, F12 or Ctrl-click | go to the declaration of a name |
+| Ctrl-B or Alt-Left | go back to where you were before that |
+| Alt-Right | go forward again |
 | Ctrl-U or Shift-F12 | list the uses of the name at the cursor |
 | Ctrl-Space | complete the name at the cursor |
 | Ctrl-E or F1 | describe the name at the cursor |
@@ -78,7 +79,7 @@ the block, the editor moves that line back.
 The wheel scrolls the text and leaves the cursor where it is. When you type, the editor scrolls back to the cursor. If
 the pointer is over a program's output, the wheel scrolls that instead.
 
-A click moves the cursor. To select text, drag over it. To scroll while you select, drag below the text or to its top
+A click moves the cursor. Ctrl-click a name to go to its declaration. To select text, drag over it. To scroll while you select, drag below the text or to its top
 row. In a list, a click chooses a row.
 
 In most terminals, hold Shift while you use the mouse to get the terminal's own selection instead of the editor's. You
@@ -143,10 +144,14 @@ Ctrl-E shows the declaration and the documentation of the name at the cursor, an
 error or a warning. While the cursor is in the arguments of a call, the bottom row shows the function's parameters.
 
 Ctrl-D goes to the declaration of the name at the cursor, and opens the file that it's in. If the name has several
-declarations, the editor lists them. Ctrl-B goes back. The editor doesn't open declarations in libraries.
+declarations, the editor lists them. Ctrl-B goes back.
+
+If the name is declared in a library, the editor opens the library's file to read. The bottom row shows the library's name and
+`read-only`, and you can't change or save the file. Ctrl-D, Ctrl-E and Ctrl-U work there too. To make a copy that you can change, press Ctrl-K
+and then A.
 
 Ctrl-U lists each place in the project that uses the name at the cursor, with its line. To shorten the list, type part of a file name
-or of a line. Press Enter to go to a place, and Ctrl-B to go back.
+or of a line. Press Enter to go to a place, and Ctrl-B to go back. In a library's file, the list also has the uses in libraries.
 
 F2 renames a variable, function, type or member. Type the new name and press Enter. The compiler finds every use of it in the
 project, so other things with the same name stay as they are. The editor opens the files that change, but doesn't save them. Ctrl-Z

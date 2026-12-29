@@ -21,6 +21,9 @@ namespace Editing is
         // How many changes there were when it was saved, or -1 if undo can't get back to that.
         _saved: int
 
+        /// Why the text can't be changed, or null if it can. Anything that would change it throws a `DocumentException` with this.
+        locked: string? public
+
         // Whether the next change can become part of the last one.
         _is_open: bool
 
@@ -102,6 +105,8 @@ namespace Editing is
                 return to
             fi
 
+            check_can_change()
+
             let result = _put(from, to, inserted)
 
             _changes.remove_range(_done, _changes.count - _done)
@@ -118,6 +123,13 @@ namespace Editing is
             _is_open = true
 
             return result
+        si
+
+        /// Throws a `DocumentException` if the text can't be changed.
+        check_can_change() is
+            if let why = locked then
+                throw DocumentException(why)
+            fi
         si
 
         /// Makes the next change one to undo by itself.

@@ -291,7 +291,7 @@ another(checker: CHECKER) -> CHECKER is
 si
 
 @test()
-several_declarations_are_listed_and_a_library_is_only_named() is
+several_declarations_are_listed_without_those_in_libraries() is
     let files = project()
     let checker = CHECKER()
 
@@ -309,10 +309,137 @@ several_declarations_are_listed_and_a_library_is_only_named() is
 
     library.declared.add((path = "/library/file.ghul", line = 1, column = 1))
     files.edit("main.ghul", [pressed([control('d')]), pause()], library)
-    assert files.status.contains("this is declared in a library")
+    assert files.status.contains("this is declared in /library/file.ghul, which can't be read")
 
     files.edit("main.ghul", [pressed([control('d')]), pause()], CHECKER())
     assert files.status.contains("there isn't a declaration to go to")
+    files.delete()
+si
+
+// A project that uses a library, and an analyzer that finds the declaration there.
+with_library() -> (files: FILES, checker: CHECKER) is
+    let files = FILES([
+        (name = "ghul-project.json", content = "{{}}"),
+        (name = "main.ghul", content = "main one\n"),
+        (name = "lib/ghul-project.json", content = "{{ // It's written by hand.\n\"url\": \"https://a/,]\", /* \"name\": 1, */ \"list\": [1, 2,],\n\"name\": \"shapes\",\n}}"),
+        (name = "lib/src/apart.ghul", content = "one\ntwo bad\n")])
+
+    let checker = CHECKER()
+
+    checker.declared.add((path = files.at("lib/src/apart.ghul"), line = 2, column = 5))
+
+    return (files, checker)
+si
+
+@test()
+a_declaration_in_a_library_is_shown_and_cannot_be_changed() is
+    let (files, checker) = with_library()
+    let there = all([pressed([plain(KeyCode.F12)]), pause()])
+    let status = (keys: LIST[IO.Input?]) is
+        files.edit("main.ghul", [there, keys], another(checker))
+        assert files["lib/src/apart.ghul"] =~ "one\ntwo bad\n" /\ files["main.ghul"] =~ "main one\n"
+
+        return files.status
+    si
+
+    files.edit("main.ghul", [there], checker)
+    assert files.status.starts_with("shapes: src/apart.ghul read-only") /\ files.status.ends_with("2:5")
+    assert !(checker.requests |> any(r => r.contains("two bad")))
+
+    let refused = "you can't change a library"
+
+    for keys in [
+        typed("x"), typed("\n"), typed("\t"), pasted("several"), pressed([plain(KeyCode.BACKSPACE)]), pressed([control('v')]), pressed([control('x')]),
+        pressed([control('s')]), pressed([control('r')]), pressed([control(' ')]), pressed([control('/')]), pressed([control('k'), key_for('i')])
+    ] do
+        let shown = status(keys)
+
+        assert shown.contains(refused) else "it shows {shown}"
+        assert files.is_shown("two bad")
+    od
+
+    assert status(pressed([control('z')])).contains("there isn't a change to undo")
+    assert status(all([pressed([plain(KeyCode.F2)]), pause()])).contains("bad is declared in a library")
+
+    // Nothing is asked about it when the editor quits.
+    let _ = status(all([typed("x"), pressed([control('q')])]))
+    files.delete()
+si
+
+@test()
+a_library_file_can_be_asked_about() is
+    let (files, checker) = with_library()
+    let there = all([pressed([plain(KeyCode.F12)]), pause()])
+
+    files.edit("main.ghul", [there, pressed([plain(KeyCode.F1)]), pause()], checker)
+    assert files.is_shown("x: int") /\ files.is_shown("What it does.")
+    assert checker.requests |> any(r => r.contains("\"hover\"") /\ r.contains("lib/src/apart.ghul") /\ r.contains("\"line\":2,\"column\":5"))
+
+    // The uses in the project come before those in libraries.
+    let second = another(checker)
+
+    second.uses.add((path = files.at("lib/src/apart.ghul"), line = 1, column = 1))
+    second.uses.add((path = files.at("main.ghul"), line = 1, column = 6))
+    files.edit("main.ghul", [there, pressed([control('u')]), pause()], second)
+    assert files.is_shown("2 uses of bad") /\ files.is_shown("shapes: src/apart.ghul:1: one")
+    files.edit("main.ghul", [there, pressed([control('u')]), pause(), enter], second)
+    assert files.status.starts_with("main.ghul") /\ files.status.ends_with("1:6")
+
+    // The file is checked again after that.
+    files.edit("main.ghul", [there, pressed([control('b')]), typed("odd"), pause()], another(checker))
+    assert files.status.starts_with("main.ghul *") /\ files.status.contains("this is odd")
+    files.delete()
+si
+
+@test()
+a_library_file_that_was_closed_is_still_read_only() is
+    let (files, checker) = with_library()
+    let there = all([pressed([plain(KeyCode.F12)]), pause()])
+
+    files.edit("main.ghul", [there, pressed([control('w')]), open("lib/src/apart.ghul"), typed("x")], checker)
+    assert files.status.contains("you can't change a library")
+
+    // It can be saved as a file of the project.
+    files.edit("main.ghul", [there, save_as("mine.ghul"), typed("x"), pressed([control('s')])], another(checker))
+    assert files["mine.ghul"] =~ "one\ntwo xbad\n" /\ files["lib/src/apart.ghul"] =~ "one\ntwo bad\n"
+    files.delete()
+si
+
+@test()
+alt_with_the_arrows_goes_back_and_forward() is
+    let (files, checker) = with_library()
+    let there = all([pressed([plain(KeyCode.RIGHT), plain(KeyCode.F12)]), pause()])
+    let back = pressed([alt(KeyCode.LEFT)])
+    let forward = pressed([alt(KeyCode.RIGHT)])
+
+    files.edit("main.ghul", [there, back], checker)
+    assert files.status.starts_with("main.ghul") /\ files.status.ends_with("1:2")
+
+    files.edit("main.ghul", [there, back, forward], another(checker))
+    assert files.status.starts_with("shapes") /\ files.status.ends_with("2:5")
+
+    files.edit("main.ghul", [there, back, forward, back], another(checker))
+    assert files.status.starts_with("main.ghul") /\ files.status.ends_with("1:2")
+
+    files.edit("main.ghul", [there, forward], another(checker))
+    assert files.status.contains("there isn't a place to go forward to")
+
+    // Going to another declaration drops the places after this one.
+    files.edit("main.ghul", [there, back, there, back, forward, forward], another(checker))
+    assert files.status.contains("there isn't a place to go forward to")
+    files.delete()
+si
+
+@test()
+a_click_with_control_goes_to_the_declaration() is
+    let (files, checker) = with_library()
+
+    files.edit("main.ghul", [control_clicked(0, 6), pause()], checker)
+    assert files.status.starts_with("shapes") /\ files.status.ends_with("2:5")
+    assert checker.requests |> any(r => r.contains("\"definition\"") /\ r.contains("\"line\":1,\"column\":7"))
+
+    files.edit("main.ghul", [control_clicked(0, 6), pause(), pressed([control('b')])], another(checker))
+    assert files.status.starts_with("main.ghul") /\ files.status.ends_with("1:7")
     files.delete()
 si
 
