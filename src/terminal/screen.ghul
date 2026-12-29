@@ -43,7 +43,7 @@ namespace Editing is
         /// Shows rows, and puts the cursor in its place. Writes nothing if all that is as it was.
         ///
         /// - content: each row, no wider than the screen. It ends without a color or other style
-        /// - row: the cursor's row, from 0
+        /// - row: the cursor's row, from 0, or -1 to hide the cursor
         /// - column: its column, from 0
         show(content: string[], row: int, column: int) is
             let result = Text.StringBuilder()
@@ -68,7 +68,11 @@ namespace Editing is
             fi
 
             _cursor = Position(row, column)
-            result.append("\u001B[{row + 1};{column + 1}H\u001B[?25h")
+
+            if row >= 0 then
+                result.append("\u001B[{row + 1};{column + 1}H\u001B[?25h")
+            fi
+
             _write(result.to_string())
         si
     si

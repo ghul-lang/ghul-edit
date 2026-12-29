@@ -46,6 +46,11 @@ namespace Editing is
         /// The one that Enter chooses, or null if the list is empty.
         choice: CHOICE? => if selected < shown.count then shown[selected] else null fi
 
+        /// The one in a row that is shown, or null if the row is empty.
+        ///
+        /// - row: the row, from 0
+        at(row: int) -> CHOICE? => if _top + row < shown.count then shown[_top + row] else null fi
+
         /// Changes what is looked for.
         look_for(typed: string) is
             self.typed = typed

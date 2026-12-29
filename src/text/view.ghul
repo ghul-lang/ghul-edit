@@ -21,6 +21,13 @@ namespace Editing is
         // Whether the cursor went to a place that can be far away, and that hasn't been shown yet.
         _has_jumped: bool
 
+        // Whether the part that is shown stays as it is, though the cursor can be outside it.
+        _is_fixed: bool
+
+        // The size of the part that was shown last.
+        _columns: int
+        _rows: int
+
         init(..) is
             cursor = Position(0, 0)
             anchor = Position(0, 0)
@@ -59,7 +66,41 @@ namespace Editing is
             move(to, true)
         si
 
+        /// Moves the cursor to the character at a place on the screen, without scrolling.
+        ///
+        /// - row: the row, from 0. After the last line, this is the last line
+        /// - column: the column of the screen, from 0
+        /// - selects: whether the selection goes on to there
+        move_to_shown(row: int, column: int, selects: bool) is
+            let line = min(top + row, text.count - 1)
+
+            move(Position(line, Line.index_at(text[line], left + column)), selects)
+            _is_fixed = true
+        si
+
+        /// Shows another part of the text, and leaves the cursor where it is in the text.
+        ///
+        /// - lines: how many lines to go down, or up if it's negative
+        /// - columns: how many columns to go to the right, or to the left if it's negative
+        scroll_by(lines: int, columns: int) is
+            top = clamp(top + lines, 0, max(0, text.count - _rows))
+            left = max(0, left + columns)
+            _is_fixed = true
+        si
+
+        /// Has `scroll` show the cursor again after `scroll_by`.
+        follow() is _is_fixed = false; si
+
+        /// Whether the cursor is in the part that is shown.
+        is_cursor_shown: bool is
+            let column = Line.column_of(text[cursor.line], cursor.column)
+
+            return cursor.line >= top /\ cursor.line < top + _rows /\ column >= left /\ column < left + _columns
+        si
+
         _go(to: Position, selects: bool) is
+            _is_fixed = false
+
             let line = max(0, min(to.line, text.count - 1))
 
             cursor = Position(line, max(0, min(to.column, text[line].length)))
@@ -175,6 +216,7 @@ namespace Editing is
         ///
         /// - content: the new content, with `\n` at the end of each line
         load(content: string) is
+            let was_fixed = _is_fixed
             let lines = content.split('\n')
             let shorter = min(lines.count, text.count)
             let same_before = 0..shorter |> take_while(i => lines[i] =~ text[i]) |> count()
@@ -211,20 +253,36 @@ namespace Editing is
             top = min(top, text.count - 1)
             _go(new_anchor, false)
             move(new_cursor, true)
+            _is_fixed = was_fixed
         si
 
         // Without ending the change, so that the next one can go on from it.
         _moved(to: Position) is
+            _is_fixed = false
             cursor = to
             anchor = to
             _wanted = Line.column_of(text[cursor.line], cursor.column)
         si
 
-        /// Changes what is shown so that the cursor is in it.
+        /// Changes what is shown so that the cursor is in it, unless `scroll_by` was called after the cursor moved.
         ///
         /// - columns: the width of the part of the screen for the text
         /// - rows: its height
         scroll(columns: int, rows: int) is
+            let is_other_size = columns != _columns \/ rows != _rows
+
+            // A cursor that was in view stays in view when there is less room.
+            if _is_fixed /\ is_other_size /\ is_cursor_shown then
+                _is_fixed = false
+            fi
+
+            _columns = columns
+            _rows = rows
+
+            if _is_fixed then
+                return
+            fi
+
             let shown = top
 
             if cursor.line < top then

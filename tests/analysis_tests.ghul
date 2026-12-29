@@ -142,7 +142,7 @@ class CHECKER: Editing.Analyzer is
     si
 si
 
-checked(content: string, checker: CHECKER, parts: LIST[IO.Key?][]) -> SESSION is
+checked(content: string, checker: CHECKER, parts: LIST[IO.Input?][]) -> SESSION is
     let session = SESSION(content, all(([pause()] ++ parts) |> list()), ".ghul", checker)
 
     session.saved()
@@ -151,7 +151,7 @@ checked(content: string, checker: CHECKER, parts: LIST[IO.Key?][]) -> SESSION is
 si
 
 // Time for a reply to come.
-pause() -> LIST[IO.Key?] => repeat[IO.Key?](null, 2) |> LIST()
+pause() -> LIST[IO.Input?] => repeat[IO.Input?](null, 2) |> LIST()
 
 @test()
 problems_are_marked_and_counted() is
@@ -202,7 +202,7 @@ a_file_is_checked_again_when_the_analyzer_is_available() is
 
     checker.reply_wait = 20
 
-    let session = checked("bad", checker, [repeat[IO.Key?](null, 100) |> LIST()])
+    let session = checked("bad", checker, [repeat[IO.Input?](null, 100) |> LIST()])
 
     assert checker.requests.count > 1 /\ checker.requests[1].contains("/other.ghul")
     assert session.status.contains("this is bad")
@@ -210,7 +210,7 @@ a_file_is_checked_again_when_the_analyzer_is_available() is
     // It waits before each time.
     checker.unavailable_count = 1000
     checker.requests.clear()
-    checked("bad", checker, [repeat[IO.Key?](null, 100) |> LIST()])
+    checked("bad", checker, [repeat[IO.Input?](null, 100) |> LIST()])
     assert checker.requests.count < 10
 si
 
@@ -342,7 +342,7 @@ marks_go_over_colors() is
 si
 
 // The text after some keys, with a list of names that comes with a `.` after the first of them.
-completed(content: string, parts: LIST[IO.Key?][]) -> string =>
+completed(content: string, parts: LIST[IO.Input?][]) -> string =>
     text_of(checked(content, CHECKER(), parts).editor.view.text)
 
 text_of(text: Editing.TEXT) -> string => text.read(Editing.Position(0, 0), text.end)
@@ -439,7 +439,7 @@ what_a_quick_check_leaves_out_is_asked_for_after_a_pause() is
     checker.is_quick = true
     checker.reply_wait = 20
 
-    let session = checked("a", checker, [typed("bc"), repeat[IO.Key?](null, 60) |> LIST()])
+    let session = checked("a", checker, [typed("bc"), repeat[IO.Input?](null, 60) |> LIST()])
     let kinds = checker.requests |> map(r => ANALYSIS_MESSAGES.kind_of(r) ?? "") |> filter(k => k !~ "signature") |> LIST()
 
     // Once, after the last edit.

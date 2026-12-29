@@ -67,6 +67,20 @@ When you press Enter, the new line starts as far in as the one before it. In a `
 line that starts a block, such as one that ends with `is`, `then` or `=>`. When you type `si`, `fi`, `else` or another word that ends
 the block, the editor moves that line back.
 
+## the mouse
+
+The wheel scrolls the text and leaves the cursor where it is. When you type, the editor scrolls back to the cursor. If
+the pointer is over a program's output, the wheel scrolls that instead.
+
+A click moves the cursor. To select text, drag over it. To scroll while you select, drag below the text or to its top
+row. In a list, a click chooses a row.
+
+In most terminals, hold Shift while you use the mouse to get the terminal's own selection instead of the editor's. You
+can then copy text to another program or paste with the middle button. If you always want the terminal's own selection,
+set `EDIT_MOUSE` to `none`.
+
+The mouse works in terminals that support xterm's mouse sequences.
+
 ## files
 
 The editor opens only UTF-8 text. It keeps the file's line endings, its permissions, and any links to it.
@@ -147,7 +161,7 @@ again.
 If there is a file `run.expected`, the editor compares it with what the program writes to its standard output. When the program ends,
 the panel shows that the output is as expected, or marks the first line that isn't.
 
-Ctrl-Up, Ctrl-Down, Ctrl-Page Up and Ctrl-Page Down scroll the panel. Escape stops the program, and closes the panel if the
+The wheel, Ctrl-Up, Ctrl-Down, Ctrl-Page Up and Ctrl-Page Down scroll the panel. A click in the panel goes to the input. Escape stops the program, and closes the panel if the
 program has ended. The panel keeps only the last few thousand lines, but the editor compares all of the output.
 
 ## using it in a program
@@ -166,6 +180,8 @@ Your program implements `Editing.System`, which gives the editor the size of the
 `command/linux.ghul` are an example. To have colors, set the editor's `palette` before you call `run`. To have errors and
 warnings, set its `analyzer`: `command/analyzer.ghul` is one that starts the compiler. To run programs, set its `runner`:
 `command/runner.ghul` is one that uses the `ghul` command.
+
+If you don't want the editor to use the mouse, set `uses_mouse` to false before you call `run`.
 
 To open another file while the editor runs, call its `open` method. If you call it with a directory, the editor lists the files.
 

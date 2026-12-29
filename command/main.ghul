@@ -57,6 +57,7 @@ entry(args: string[]) -> int is
         editor.palette = palette()
         editor.analyzer = compiler
         editor.runner = runner
+        editor.uses_mouse = Ghul.environment()["EDIT_MOUSE"] !~ "none"
 
         if is_directory then
             editor.list_files()

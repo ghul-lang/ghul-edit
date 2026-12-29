@@ -11,22 +11,30 @@ namespace Editing is
         create_private(path: string)
     si
 
-    /// Where keys come from.
+    /// Where keys and the mouse's reports come from.
     trait Keys open is
-        /// Waits for a key, or gives null if there wasn't one in that time or the input has ended.
+        /// Waits for a key or a report from the mouse, or gives null if there wasn't one in that time or the input has ended.
         ///
         /// - wait_ms: how long to wait, in milliseconds
-        read(wait_ms: int) -> IO.Key?
+        read(wait_ms: int) -> IO.Input?
 
-        /// Whether a key can be read without waiting, or the input has ended.
+        /// Whether something can be read without waiting, or the input has ended.
         is_waiting: bool
+
+        /// Asks for the mouse's reports, if they can come from here.
+        start_mouse() is si
+
+        /// Stops the mouse's reports.
+        stop_mouse() is si
     si
 
-    /// The keys that the runtime reads from standard input.
+    /// The keys, and the mouse's reports, that the runtime reads from standard input.
     class KEYBOARD: Keys is
         init() is si
 
-        read(wait_ms: int) -> IO.Key? => IO.Keyboard.read(wait_ms)
+        read(wait_ms: int) -> IO.Input? => IO.Keyboard.read_input(wait_ms)
         is_waiting: bool => IO.Keyboard.available
+        start_mouse() is IO.Mouse.start(); si
+        stop_mouse() is IO.Mouse.stop(); si
     si
 si
