@@ -1,8 +1,6 @@
 namespace Editing is
     use default
     use Ghul.Repl.ANALYSIS_CALL
-    use Ghul.Repl.Host.GHUL_LEXER
-    use Ghul.Repl.Host.TokenKind
 
     /// Finds the call that a place is in the arguments of.
     namespace Call is
@@ -15,7 +13,7 @@ namespace Editing is
 
             for back in 0..min(_LINES, place.line + 1) do
                 let line = text[place.line - back]
-                let source = _without_strings(if back == 0 then line.substring(0, place.column) else line fi)
+                let source = Blocks.code(if back == 0 then line.substring(0, place.column) else line fi)
                 let i mut = source.length - 1
 
                 while i >= 0 do
@@ -55,19 +53,6 @@ namespace Editing is
             return (text = "{label}{more}", from = max(start, 0), to = if start < 0 then 0 else start + parameter.length fi)
         si
 
-        // The same text with spaces in place of strings and comments.
-        _without_strings(line: string) -> string is
-            let result mut = line
-
-            for span in GHUL_LEXER.spans(line) do
-                if span.kind == TokenKind.STRING \/ span.kind == TokenKind.COMMENT then
-                    result = "{result.substring(0, span.start)}{"".pad_right(span.length)}{result.substring(span.start + span.length)}"
-                fi
-            od
-
-            return result
-        si
-
         // The name that ends before an index, or null. The arguments of a type can be between.
         _name_before(line: string, index: int) -> string? is
             let end mut = index
@@ -78,7 +63,7 @@ namespace Editing is
 
             let start mut = end
 
-            while start > 0 /\ (line[start - 1].is_letter_or_digit \/ line[start - 1] == '_') do
+            while start > 0 /\ Line.is_in_name(line[start - 1]) do
                 start = start - 1
             od
 

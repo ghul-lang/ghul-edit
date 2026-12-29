@@ -311,3 +311,99 @@ typing_over_a_selection_is_one_change() is
     assert run("one two", [word, typed("four"), pressed([control('z'), control('y')]), save]).saved() =~ "four two"
     assert run("x", [typed("ab"), pressed([shift(KeyCode.LEFT)]), typed("c"), pressed([control('z')]), save]).saved() =~ "abx"
 si
+
+@test()
+replacing_asks_about_each_place() is
+    let text = "cat Cat\nconcat\ndog"
+    let start = all([pressed([control('r')]), typed("cat"), pressed([plain(KeyCode.ENTER)])])
+    let with_cow = all([start, typed("cow"), pressed([plain(KeyCode.ENTER)])])
+
+    let s = run(text, [start])
+    assert s.status.starts_with("Replace cat with:") /\ s.shown[0] =~ "[cat] Cat"
+    s.saved()
+
+    let t = run(text, [with_cow])
+    assert t.status.starts_with("Replace? y, n, a for all 3")
+    assert !t.status.contains("cow")
+    t.saved()
+
+    let u = run(text, [with_cow, typed("yn")])
+    assert u.shown[0] =~ "cow Cat" /\ u.shown[1] =~ "con[cat]"
+    u.saved()
+
+    assert run(text, [with_cow, typed("yny"), save]).saved() =~ "cow Cat\nconcow\ndog"
+    assert run(text, [with_cow, typed("ya"), save]).saved() =~ "cow cow\nconcow\ndog"
+    assert run(text, [with_cow, typed("a")]).status.contains("3 rep")
+    assert run(text, [with_cow, typed("a"), pressed([control('z')]), save]).saved() =~ text
+    assert run(text, [with_cow, typed("y"), pressed([plain(KeyCode.ESCAPE)])]).status.contains("1 rep")
+    assert run(text, [start, pressed([plain(KeyCode.ENTER)]), typed("a"), save]).saved() =~ " \ncon\ndog"
+    assert run(text, [pressed([control('r')]), typed("cow"), pressed([plain(KeyCode.ENTER)])]).status.contains("not found")
+si
+
+@test()
+replacing_goes_round_once_from_the_cursor() is
+    let keys = [pressed([plain(KeyCode.RIGHT), plain(KeyCode.RIGHT), control('r')]), typed("a"), pressed([plain(KeyCode.ENTER)]), typed("aa\n")]
+
+    assert run("a a a", keys ++ [typed("yyy"), save] |> list()).saved() =~ "aa aa aa"
+    assert run("a a a", keys ++ [typed("a"), save] |> list()).saved() =~ "aa aa aa"
+    assert run("a a a", keys ++ [typed("yyn"), save] |> list()).saved() =~ "a aa aa"
+si
+
+@test()
+whole_names_are_found_without_the_longer_ones() is
+    let whole = all([pressed([control('f')]), typed("_min"), pressed([control('w')])])
+
+    let s = run("extract_min _minimum\nx._min", [whole])
+    assert s.shown[1] =~ "x.[_min]" /\ s.status.starts_with("Find name: _min")
+    s.saved()
+
+    let t = run("_min_min _min", [whole, pressed([control('w')])])
+    assert t.shown[0] =~ "[_min]_min _min"
+    t.saved()
+
+    assert Editing.SEARCH("a+", true).next("ba+ a+b", 0) == 4
+    assert Editing.SEARCH("a", true).previous("a ba a b", 7) == 5
+si
+
+// The text after typing at the end of a ghūl file.
+written(before: string, typed_text: string) -> string is
+    let s = SESSION(before, all([pressed([control(KeyCode.END)]), typed(typed_text), save]), ".ghul", null)
+
+    return s.saved()
+si
+
+@test()
+enter_starts_a_block_farther_in() is
+    assert written("f() is", "\nx") =~ "f() is\n    x"
+    assert written("f() is // here", "\nx") =~ "f() is // here\n    x"
+    assert written("let a = \"x\"", "\nx") =~ "let a = \"x\"\nx"
+    assert written("  f(x) =>", "\nx") =~ "  f(x) =>\n      x"
+    assert written("// this is", "\nx") =~ "// this is\nx"
+    assert written("catch e: Error", "\nx") =~ "catch e: Error\n    x"
+    assert written("thesis", "\nx") =~ "thesis\nx"
+
+    // An empty line doesn't keep its spaces.
+    assert written("f() is", "\n\nx") =~ "f() is\n\n    x"
+
+    // Only in ghūl source.
+    assert run("this is", [pressed([plain(KeyCode.END)]), typed("\nx"), save]).saved() =~ "this is\nx"
+si
+
+@test()
+a_word_that_ends_a_block_goes_to_its_start() is
+    assert written("", "f() is\nif a then\nb\nelse\nc\nfi\nsi\n") =~ "f() is\n    if a then\n        b\n    else\n        c\n    fi\nsi\n"
+    assert written("", "case a\nwhen 1 then\nb\nwhen 2 then\nc\nesac") =~ "case a\nwhen 1 then\n    b\nwhen 2 then\n    c\nesac"
+    assert written("", "try\na\ncatch e: E\nb\nyrt") =~ "try\n    a\ncatch e: E\n    b\nyrt"
+    assert written("f() is\n    x\n        |> y()", "\nsi") =~ "f() is\n    x\n        |> y()\nsi"
+    assert written("let a = [", "\n1\n]") =~ "let a = [\n    1\n]"
+    assert written("for i in a do\n    if b then c fi", "\nod") =~ "for i in a do\n    if b then c fi\nod"
+
+    // The start of a longer name.
+    assert written("f() is", "\nsize") =~ "f() is\n    size"
+    assert written("f() is\n    x", "\nfile") =~ "f() is\n    x\n    file"
+    assert written("if a then", "\nelsewhere") =~ "if a then\n    elsewhere"
+
+    // Without a start, or with something else in the line, it stays.
+    assert written("  x", "\nfi") =~ "  x\n  fi"
+    assert written("f() is", "\na si") =~ "f() is\n    a si"
+si

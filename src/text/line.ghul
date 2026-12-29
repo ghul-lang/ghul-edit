@@ -100,7 +100,10 @@ namespace Editing.Line is
         return i
     si
 
-    _kind(c: char) -> int => if c.is_white_space then 0 elif c.is_letter_or_digit \/ c == '_' then 1 else 2 fi
+    /// Whether a name can have this character.
+    is_in_name(c: char) -> bool => c.is_letter_or_digit \/ c == '_'
+
+    _kind(c: char) -> int => if c.is_white_space then 0 elif is_in_name(c) then 1 else 2 fi
 
     /// The index of the start of the next word, or the line's length.
     next_word(line: string, index: int) -> int is

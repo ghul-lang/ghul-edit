@@ -29,6 +29,10 @@ class CHECKER: Editing.Analyzer is
     // The places in the reply to `definition`.
     declared: LIST[(path: string, line: int, column: int)] public
 
+    /// The uses of the one name that can be renamed, and how long that is.
+    uses: LIST[(path: string, line: int, column: int)] public
+    name_length: int public
+
     // How many times it was started.
     starts: int
     _path: string
@@ -39,6 +43,7 @@ class CHECKER: Editing.Analyzer is
         described = "x: int"
         _path = ""
         declared = LIST[(path: string, line: int, column: int)]()
+        uses = LIST[(path: string, line: int, column: int)]()
     si
 
     start() is
@@ -71,6 +76,13 @@ class CHECKER: Editing.Analyzer is
                 |> map(p => "{{\"file\":\"{p.path}\",\"start_line\":{p.line},\"start_column\":{p.column},\"end_line\":{p.line},\"end_column\":{p.column + 1}}}")
 
             _replies.add("{{\"kind\":\"definition\",\"locations\":[{places |> join(",")}]}}")
+            return
+        when "rename" then
+            let new_name = Json.as_string(Json.get(Json.parse(request), "new_name")!)!
+            let edits = uses
+                |> map(u => "{{\"file\":\"{u.path}\",\"start_line\":{u.line},\"start_column\":{u.column},\"end_line\":{u.line},\"end_column\":{u.column + name_length - 1},\"new_name\":\"{new_name}\"}}")
+
+            _replies.add("{{\"kind\":\"rename\",\"edits\":[{edits |> join(",")}]}}")
             return
         when "hover" then
             _replies.add("{{\"kind\":\"hover\",\"signature\":\"{described}\",\"doc\":\"What it does.\"}}")

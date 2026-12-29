@@ -255,37 +255,27 @@ namespace Editing is
             fi
         si
 
-        /// Finds text, and selects it. Goes on from the other end of the text if it isn't found before that. The case of
-        /// letters matters only if there is a capital in what is wanted.
+        /// Finds text, and selects it. Goes on from the other end of the text if it isn't found before that.
         ///
-        /// - wanted: the text to find, in one line
+        /// - search: what to find
         /// - from: where to start
         /// - is_backwards: whether to find the last before `from`, not the first at or after it
         ///
         /// Gives whether it was found.
-        find(wanted: string, from: Position, is_backwards: bool) -> bool is
-            if wanted.length == 0 then
-                return false
-            fi
-
-            let any_case = wanted =~ wanted.to_lower()
-
+        find(search: SEARCH, from: Position, is_backwards: bool) -> bool is
             // The line that it starts in comes twice: the rest of it, and at the end all of it.
             for i in 0..text.count + 1 do
                 let line = (from.line + if is_backwards then text.count * 2 - i else i fi) % text.count
-                let content = if any_case then text[line].to_lower() else text[line] fi
 
                 let index =
                     if is_backwards then
-                        _last(content, wanted, if i == 0 then from.column else content.length + 1 fi)
-                    elif i == 0 then
-                        content.index_of(wanted, min(from.column, content.length))
+                        search.previous(text[line], if i == 0 then from.column else text[line].length + 1 fi)
                     else
-                        content.index_of(wanted)
+                        search.next(text[line], if i == 0 then from.column else 0 fi)
                     fi
 
                 if index >= 0 then
-                    select(Position(line, index), Position(line, index + wanted.length))
+                    select(Position(line, index), Position(line, index + search.wanted.length))
                     _has_jumped = true
                     return true
                 fi
@@ -294,19 +284,49 @@ namespace Editing is
             return false
         si
 
-        // The last place of `wanted` that starts before `end`.
-        _last(line: string, wanted: string, end: int) -> int is
-            let result mut = -1
+        /// Replaces several parts of the text as one change to undo. What is selected stays selected.
+        ///
+        /// - parts: what to replace, in the order of the text
+        replace_all(parts: REPLACEMENT[]) is
+            if parts.count == 0 then
+                return
+            fi
 
-            do
-                let index = if result + 1 <= line.length then line.index_of(wanted, result + 1) else -1 fi
+            let start = Position(parts[0].from.line, 0)
+            let last = parts[parts.count - 1].to.line
+            let end = Position(last, text[last].length)
+            let result = Text.StringBuilder()
+            let at mut = start
 
-                if index < 0 \/ index >= end then
-                    return result
-                fi
-
-                result = index
+            for part in parts do
+                result.append(text.read(at, part.from))
+                result.append(part.inserted)
+                at = part.to
             od
+
+            result.append(text.read(at, end))
+
+            let new_anchor = _after_all(parts, anchor)
+            let new_cursor = _after_all(parts, cursor)
+
+            text.end_change()
+            text.replace(start, end, result.to_string(), ChangeKind.OTHER)
+            move(new_anchor, false)
+            move(new_cursor, true)
+        si
+
+        // Where a place is after parts of its line have been replaced.
+        _after_all(parts: REPLACEMENT[], place: Position) -> Position is
+            let column mut = place.column
+
+            for part in parts |> filter(p => p.from.line == place.line /\ p.from.column < place.column) do
+                let inside = min(place.column, part.to.column) - part.from.column
+                let is_after = place.column >= part.to.column
+
+                column = column - inside + if is_after then part.inserted.length else min(inside, part.inserted.length) fi
+            od
+
+            return Position(place.line, column)
         si
     si
 si

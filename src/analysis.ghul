@@ -290,7 +290,7 @@ namespace Editing is
             let kind = ANALYSIS_MESSAGES.kind_of(reply) ?? ""
 
             case kind
-            when "completion", "hover", "signature", "definition" then
+            when "completion", "hover", "signature", "definition", "rename" then
                 let query = _asked
 
                 _is_asked = false

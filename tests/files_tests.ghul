@@ -380,3 +380,99 @@ the_program_can_open_a_file_while_the_editor_runs() is
     assert files.status.starts_with("Open: ")
     files.delete()
 si
+
+// Two files that use the name `twice`, and what the analyzer knows about it.
+twice() -> (files: FILES, checker: CHECKER) is
+    let files = FILES([
+        (name = "ghul-project.json", content = "{{}}"),
+        (name = "main.ghul", content = "twice(1) + twice(2) // twice\n"),
+        (name = "other.ghul", content = "\ntwice(n) => n * 2\n")])
+
+    let checker = CHECKER()
+
+    checker.name_length = 5
+    checker.declared.add((path = files.at("other.ghul"), line = 2, column = 1))
+
+    // Out of order, and one of them twice.
+    checker.uses.add((path = files.at("main.ghul"), line = 1, column = 12))
+    checker.uses.add((path = files.at("other.ghul"), line = 2, column = 1))
+    checker.uses.add((path = files.at("main.ghul"), line = 1, column = 1))
+    checker.uses.add((path = files.at("main.ghul"), line = 1, column = 1))
+
+    return (files, checker)
+si
+
+@test()
+a_name_is_renamed_in_every_file() is
+    let (files, checker) = twice()
+    let save_both = pressed([control('s'), control('q'), key_for('y')])
+
+    files.edit("main.ghul", [pressed([plain(KeyCode.F2)]), pause(), typed("double\n"), pause(), save_both], checker)
+
+    assert files["main.ghul"] =~ "double(1) + double(2) // twice\n"
+    assert files["other.ghul"] =~ "\ndouble(n) => n * 2\n"
+    files.delete()
+
+    let (again, second) = twice()
+
+    again.edit("main.ghul", [pressed([plain(KeyCode.F2)]), pause(), typed("double\n"), pause()], second)
+    assert again.status.contains("renamed in 3 places in 2 files, which aren't saved")
+    assert second.requests |> any(r => r.contains("\"line\":1,\"column\":1,\"new_name\":\"double\""))
+    again.delete()
+si
+
+@test()
+undo_gives_back_the_old_name_in_the_file() is
+    let (files, checker) = twice()
+
+    files.edit("main.ghul", [pressed([plain(KeyCode.F2)]), pause(), typed("double\n"), pause(), pressed([control('z'), control('s')])], checker)
+    assert files["main.ghul"] =~ "twice(1) + twice(2) // twice\n"
+    files.delete()
+si
+
+@test()
+nothing_is_renamed_if_a_file_has_changed() is
+    let (files, checker) = twice()
+
+    IO.File.write_all_text(files.at("other.ghul"), "another\ntext here\n")
+    files.edit("main.ghul", [pressed([plain(KeyCode.F2)]), pause(), typed("double\n"), pause()], checker)
+    assert files.status.contains("not renamed: other.ghul has changed")
+    assert files.is_shown("twice(1) + twice(2)")
+    files.delete()
+si
+
+// The status row after some keys, with another declaration of the name or another use if they aren't null.
+renamed(keys: LIST[IO.Key?][], declared: string?, used: string?) -> string is
+    let (files, checker) = twice()
+
+    if declared? then
+        checker.declared.clear()
+
+        if declared !~ "" then
+            checker.declared.add((path = declared, line = 1, column = 1))
+        fi
+    fi
+
+    if used? then
+        checker.uses.add((path = used, line = 1, column = 1))
+    fi
+
+    files.edit("main.ghul", keys, checker)
+    files.delete()
+
+    return files.status
+si
+
+@test()
+some_things_cannot_be_renamed() is
+    let ask = pressed([plain(KeyCode.F2)])
+
+    assert renamed([ask, pause()], null, null).starts_with("Rename twice to: twice")
+    assert renamed([ask, pause(), typed("fi\n"), pause()], null, null).contains("\"fi\" can't be a name")
+    assert renamed([ask, pause(), typed("2x\n"), pause()], null, null).contains("\"2x\" can't be a name")
+    assert renamed([pressed([plain(KeyCode.END)]), typed(" "), ask, pause()], null, null).contains("there isn't a name here")
+    assert renamed([ask, pause()], "", null).contains("there isn't a declaration of twice")
+    assert renamed([ask, pause()], "/library/twice.ghul", null).contains("twice is declared in a library")
+    assert renamed([ask, pause(), typed("double\n"), pause()], null, "/library/twice.ghul")
+        .contains("not renamed: twice is declared in a library")
+si

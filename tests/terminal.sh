@@ -51,4 +51,20 @@ printf '\ntwice(n: int) -> int => n * 2\n' > "$work/project/twice.ghul"
 [[ "$(sed -n 2p "$work/project/twice.ghul")" == "xtwice(n: int) -> int => n * 2" ]] || fail "the declaration wasn't found"
 [[ "$(head -n 1 "$work/project/main.ghul")" == "ytwice(3)" ]] || fail "the editor didn't go back"
 
+# The compiler renames the function in both files, and leaves the text in a comment.
+printf 'twice(3) // twice\ntwice(4)\nbad_name\n' > "$work/project/main.ghul"
+printf '\ntwice(n: int) -> int => n * 2\n' > "$work/project/twice.ghul"
+{
+    for i in $(seq 300); do if grep -q "1 problem" "$work/screen"; then break; fi; sleep 0.2; done
+    printf '\033'; sleep 0.5
+    printf '\033OQ'
+    for i in $(seq 100); do if grep -q "Rename twice to" "$work/screen"; then break; fi; sleep 0.2; done
+    printf 'double\r'
+    for i in $(seq 100); do if grep -q "renamed in 3 places in 2 files" "$work/screen"; then break; fi; sleep 0.2; done
+    for keys in '\023' '\021' 'y'; do printf "$keys"; sleep 0.5; done
+} | script -qfec "stty rows 12 cols 90; '$edit' '$work/project'" "$work/screen" > /dev/null
+
+[[ "$(sed -n 2p "$work/project/twice.ghul")" == "double(n: int) -> int => n * 2" ]] || fail "the declaration wasn't renamed"
+[[ "$(head -n 2 "$work/project/main.ghul" | tr '\n' '|')" == "double(3) // twice|double(4)|" ]] || fail "the uses weren't renamed"
+
 echo "passed: the editor in a real terminal"
