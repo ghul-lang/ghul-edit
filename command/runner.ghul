@@ -1,0 +1,203 @@
+use default
+use Editing.RunEnding
+use Editing.RUN_TEXT
+
+/// Runs programs with the `ghul` command.
+class COMMAND_RUNNER: Editing.Runner, Ghul.Disposable is
+    // How many parts can wait to be taken. After that, the program waits when it writes more.
+    MAX_WAITING: int static => 100
+
+    _parts: LIST[RUN_TEXT]
+    _child: Process.Child?
+
+    // Changes each time that a program starts or is stopped, so that what belongs to the one before is left out.
+    _number: int
+
+    // Completes when the program has what it was sent.
+    _sent: Concurrency.Future[int]?
+
+    _has_ended: bool
+
+    // Whether the command that runs now is the program, not the compiler.
+    _is_program: bool
+
+    ending: RunEnding
+
+    init() is
+        _parts = LIST[RUN_TEXT]()
+        _has_ended = true
+        ending = RunEnding.STOPPED("wasn't started")
+    si
+
+    is_running: bool => !_has_ended \/ _parts.count > 0
+
+    start(path: string, input: string?) is
+        stop()
+        _parts.clear()
+        _has_ended = false
+        _is_program = false
+        Concurrency.detach(_run(_number, path, input))
+    si
+
+    take() -> RUN_TEXT? is
+        Concurrency.SCHEDULER.run_ready(0L)
+
+        if _parts.count == 0 then
+            return null
+        fi
+
+        let result = _parts[0]
+
+        _parts.remove_at(0)
+
+        return result
+    si
+
+    send(line: string) is
+        if let child = _child /\ _is_program then
+            Concurrency.detach(_send(child, "{line}\n", false))
+        fi
+    si
+
+    end_input() is
+        if let child = _child /\ _is_program then
+            Concurrency.detach(_send(child, "", true))
+        fi
+    si
+
+    stop() is
+        _number = _number + 1
+
+        if let child = _child then
+            _child = null
+            child.kill_tree()
+            child.dispose()
+        fi
+
+        if !_has_ended then
+            _has_ended = true
+            ending = RunEnding.STOPPED("was stopped")
+        fi
+    si
+
+    dispose() is stop(); si
+
+    _run(number: int, path: string, input: string?) -> Concurrency.Future is
+        let is_project = IO.Directory.exists(path)
+        let folder = if is_project then path else IO.Path.get_directory_name(path) ?? "/" fi
+
+        // Only the errors are of interest here. A script's program is somewhere else, and the output says where.
+        let compiled = await _run_command(
+            number, folder, if is_project then ["build"] else ["compile", path] fi, null, false)
+
+        if compiled? /\ compiled != 0 then
+            _end(RunEnding.NOT_COMPILED)
+        elif compiled? then
+            let status = await _run_command(number, folder, if is_project then ["run"] else [path] fi, input, true)
+
+            if status? then
+                _end(RunEnding.ENDED(status))
+            fi
+        fi
+    si
+
+    // Runs the `ghul` command and gives its exit status, or null if it was stopped or didn't start.
+    //
+    // - input: what it reads, or null if the user types that
+    // - is_program: whether it runs the program, and doesn't compile it
+    _run_command(number: int, folder: string, arguments: string[], input: string?, is_program: bool) -> Concurrency.Future[int?] is
+        let command = Process.Command("ghul", arguments).in_directory(folder)
+        let started = await Process.start(if is_program then command else command.without_input() fi)
+
+        if number != _number then
+            if started? then
+                started!.kill_tree()
+                started!.dispose()
+            fi
+
+            return null
+        elif !started? then
+            _end(RunEnding.STOPPED("can't run, because the ghul command didn't start"))
+            return null
+        fi
+
+        let child = started!
+
+        _child = child
+        _sent = null
+        _is_program = is_program
+
+        if is_program /\ input? then
+            Concurrency.detach(_send(child, input, true))
+        fi
+
+        let output = _read(number, child.output, is_program, is_program)
+        let error = _read(number, child.error, false, true)
+
+        await output
+        await error
+
+        let status = await child.exited
+
+        if number != _number then
+            return null
+        fi
+
+        _child = null
+        child.dispose()
+
+        return status
+    si
+
+    // Adds what comes from the command to the parts.
+    _read(number: int, from: IO.Receiver, is_output: bool, is_shown: bool) -> Concurrency.Future is
+        let decoder = Editing.DECODER()
+
+        while number == _number do
+            let count = await from.receive()
+
+            if !count? \/ count! == 0 then
+                return
+            fi
+
+            let text = decoder.decode(from.input.take(from.input.count))
+
+            if is_shown /\ number == _number then
+                _parts.add(RUN_TEXT(text, is_output))
+            fi
+
+            while _parts.count >= MAX_WAITING /\ number == _number do
+                await Concurrency.sleep(5)
+            od
+        od
+    si
+
+    // Sends text to the program after what is being sent already. If the program has ended, the end of its output says so.
+    //
+    // - is_all: whether nothing comes after it
+    _send(child: Process.Child, text: string, is_all: bool) -> Concurrency.Future is
+        let before = _sent
+        let done = Concurrency.Completer[int]()
+
+        _sent = done.task
+
+        if before? then
+            await before
+        fi
+
+        if text.length > 0 then
+            let _ = await child.input.send(text)
+        fi
+
+        if is_all then
+            let _ = await child.input.close_sending()
+        fi
+
+        done.set_result(0)
+    si
+
+    _end(ending: RunEnding) is
+        self.ending = ending
+        _has_ended = true
+    si
+si

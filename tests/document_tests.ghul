@@ -13,6 +13,9 @@ si
 
 open_text(content: string) -> DOCUMENT => DOCUMENT(file_with(Text.Encoding.utf8.get_bytes(content)), PLACE())
 
+@extern("libc", "chmod")
+_chmod(path: string, mode: uint) -> int
+
 failure(work: () -> void) -> string? is
     try
         work()
@@ -70,6 +73,21 @@ a_save_that_fails_says_so_and_the_text_stays_changed() is
     d.text.replace(Position(0, 0), Position(0, 0), "a", ChangeKind.TYPING)
     assert (failure(() is d.save() si) ?? "").contains("wasn't saved")
     assert d.text.is_changed
+si
+
+@test()
+a_file_that_cant_be_written_isnt_called_damaged() is
+    let d = open_text("a")
+
+    assert _chmod(d.path, 0x100`u) == 0
+    d.text.replace(Position(0, 0), Position(0, 0), "b", ChangeKind.TYPING)
+
+    let why = failure(() is d.save() si) ?? ""
+
+    assert why.starts_with("{d.name} wasn't saved. ") /\ why.contains("still in the editor")
+    assert d.text.is_changed
+    assert IO.File.read_all_text(d.path) =~ "a"
+    assert !IO.File.exists(IO.Path.combine(IO.Path.get_directory_name(d.path) ?? "", ".{d.name}.edit-1"))
 si
 
 @test()

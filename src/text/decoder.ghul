@@ -1,0 +1,40 @@
+namespace Editing is
+    use default
+
+    /// Decodes UTF-8 that comes in parts, which can end in the middle of a character.
+    class DECODER is
+        // The start of a character whose end hasn't come yet.
+        _rest: LIST[ubyte]
+
+        init() is _rest = LIST[ubyte](); si
+
+        /// The text of the next bytes. If they end in the middle of a character, it comes with the ones after them.
+        decode(bytes: ARRAY[ubyte]) -> string is
+            _rest.add_range(bytes)
+
+            let count = _complete()
+            let result = Text.Encoding.utf8.get_string(_rest |> take(count) |> ARRAY())
+
+            _rest.remove_range(0, count)
+
+            return result
+        si
+
+        // How many of the bytes there are before a character that isn't complete.
+        _complete() -> int is
+            for back in 1::min(3, _rest.count) do
+                let first = int(_rest[_rest.count - back])
+
+                if first >= 0xC0 then
+                    let length = if first >= 0xF0 then 4 elif first >= 0xE0 then 3 else 2 fi
+
+                    return if length > back then _rest.count - back else _rest.count fi
+                elif first < 0x80 then
+                    break
+                fi
+            od
+
+            return _rest.count
+        si
+    si
+si

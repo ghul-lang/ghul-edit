@@ -1,0 +1,219 @@
+namespace Editing is
+    use default
+
+    /// A line of output.
+    ///
+    /// - is_output: whether it is from the program's standard output
+    class OUTPUT_LINE(is_output: bool public) is
+        text: string public
+
+        init(..) is text = ""; si
+    si
+
+    /// What a program and its compiler wrote. It keeps the end of that, but compares all that the program wrote with what is expected.
+    ///
+    /// - expected: what the program should write to its standard output, or null if that isn't known
+    class OUTPUT(expected: string?) is
+        /// How many lines and characters are kept. When there are more, the first half goes.
+        MAX_LINES: int static => 4000
+        MAX_CHARACTERS: int static => 400_000
+
+        /// How much of a line is kept.
+        MAX_LENGTH: int static => 2000
+
+        // What is expected, with `\n` at the end of each line.
+        _expected: string?
+
+        // How many characters of that the program has written, and how many lines.
+        _matched: int
+        _written_lines: int
+
+        // Whether the last character was a carriage return, which doesn't count before a line feed.
+        _has_return: bool
+
+        // What has come of an escape sequence that isn't complete.
+        _sequence: string
+
+        _characters: int
+
+        // Whether the last line isn't complete.
+        _is_open: bool
+
+        /// What is kept.
+        lines: LIST[OUTPUT_LINE]
+
+        /// How many lines were left out before that.
+        left_out: int
+
+        /// The first line that isn't as expected, or null.
+        different: OUTPUT_LINE?
+
+        /// The number of that line in the program's output, from 1, or 0 if everything is as expected so far.
+        different_number: int
+
+        /// What that line should be, or null if the program should have ended before it.
+        wanted: string?
+
+        init(..) is
+            lines = LIST[OUTPUT_LINE]()
+            _sequence = ""
+            _expected = if expected? then expected.replace("\r\n", "\n") else null fi
+        si
+
+        /// Whether there is something to compare with.
+        is_compared: bool => _expected?
+
+        /// Adds a part of what was written.
+        write(part: RUN_TEXT) is
+            let start mut = 0
+
+            while start < part.text.length do
+                let end = part.text.index_of('\n', start)
+                let length = (if end < 0 then part.text.length else end fi) - start
+
+                _add(part.text.substring(start, length), part.is_output, end >= 0)
+                start = start + length + 1
+            od
+
+            _shorten()
+        si
+
+        /// Adds a line that the user typed.
+        write_typed(line: string) is
+            if !_is_open then
+                _open(false)
+            fi
+
+            _put(line)
+            _is_open = false
+        si
+
+        /// Compares the end, when the program has ended by itself.
+        finish() is
+            if let e = _expected /\ different_number == 0 /\ _matched < e.length then
+                _differ(if _is_open then lines[lines.count - 1] else null fi)
+            fi
+        si
+
+        _open(is_output: bool) is
+            lines.add(OUTPUT_LINE(is_output))
+            _is_open = true
+        si
+
+        // Adds text without a line feed, and ends the line if one comes after it.
+        _add(text: string, is_output: bool, is_end: bool) is
+            if _is_open /\ lines[lines.count - 1].is_output != is_output then
+                _is_open = false
+            fi
+
+            if !_is_open then
+                _open(is_output)
+            fi
+
+            _put(text)
+
+            if is_output then
+                _compare(text, is_end)
+            fi
+
+            if is_end then
+                _is_open = false
+            fi
+        si
+
+        // Adds text to the last line, without the escape sequences and the part that is too long.
+        _put(text: string) is
+            let line = lines[lines.count - 1]
+            let room = MAX_LENGTH - line.text.length
+
+            if room <= 0 then
+                return
+            fi
+
+            let shown = if _sequence.length == 0 /\ !text.contains('\u001B') /\ !text.contains('\r') then text else _without_sequences(text) fi
+
+            line.text = "{line.text}{if shown.length > room then "{shown.substring(0, room - 1)}…" else shown fi}"
+            _characters = _characters + min(shown.length, room)
+        si
+
+        _without_sequences(text: string) -> string is
+            let result = Text.StringBuilder()
+
+            for c in text do
+                if _sequence.length > 0 then
+                    _sequence = "{_sequence}{c}"
+
+                    // It ends with a letter, such as the `m` of a color. One without `[` has a single character.
+                    if (_sequence.length == 2 /\ c != '[') \/ (_sequence.length > 2 /\ c >= '@' /\ c <= '~') \/ _sequence.length > 40 then
+                        _sequence = ""
+                    fi
+                elif c == '\u001B' then
+                    _sequence = "\u001B"
+                elif c != '\r' then
+                    result.append(c)
+                fi
+            od
+
+            return result.to_string()
+        si
+
+        _compare(text: string, is_end: bool) is
+            if !_expected? \/ different_number > 0 then
+                return
+            fi
+
+            for c in text do
+                if _has_return then
+                    _has_return = false
+                    _match('\r')
+                fi
+
+                if c == '\r' then
+                    _has_return = true
+                else
+                    _match(c)
+                fi
+            od
+
+            if is_end then
+                _has_return = false
+                _match('\n')
+                _written_lines = _written_lines + 1
+            fi
+        si
+
+        _match(c: char) is
+            let e = _expected!
+
+            if different_number > 0 then
+                return
+            elif _matched < e.length /\ e[_matched] == c then
+                _matched = _matched + 1
+            else
+                _differ(lines[lines.count - 1])
+            fi
+        si
+
+        _differ(line: OUTPUT_LINE?) is
+            let e = _expected!
+            let start = if _matched == 0 then 0 else e.substring(0, _matched).last_index_of('\n') + 1 fi
+            let end = e.index_of('\n', start)
+
+            different = line
+            different_number = _written_lines + 1
+            wanted = if start >= e.length then null elif end < 0 then e.substring(start) else e.substring(start, end - start) fi
+        si
+
+        _shorten() is
+            if lines.count <= MAX_LINES /\ _characters <= MAX_CHARACTERS then
+                return
+            fi
+
+            let count = lines.count / 2
+
+            left_out = left_out + count
+            lines.remove_range(0, count)
+            _characters = lines |> map(l => l.text.length) |> sum()
+        si
+    si
+si

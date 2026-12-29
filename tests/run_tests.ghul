@@ -1,0 +1,266 @@
+use default
+use IO.KeyCode
+use Editing.RunEnding
+use Editing.RUN_TEXT
+
+// A runner that has its parts ready. A null is where the program waits for a line of input.
+class RUNNER(parts: LIST[RUN_TEXT?], how: RunEnding): Editing.Runner is
+    _parts
+    _how
+    _is_stopped: bool
+
+    started: LIST[string]
+    sent: LIST[string]
+    ending: RunEnding => if _is_stopped then RunEnding.STOPPED("was stopped") else _how fi
+
+    init(..) is
+        started = LIST[string]()
+        sent = LIST[string]()
+    si
+
+    is_running: bool => !_is_stopped /\ _parts.count > 0
+
+    start(path: string, input: string?) is started.add("{IO.Path.get_file_name(path)} {input ?? "typed"}"); si
+
+    take() -> RUN_TEXT? is
+        if _is_stopped \/ _parts.count == 0 then
+            return null
+        fi
+
+        let result = _parts[0]
+
+        if result? then
+            _parts.remove_at(0)
+        fi
+
+        return result
+    si
+
+    send(line: string) is
+        sent.add(line)
+
+        if _parts.count > 0 /\ !_parts[0]? then
+            _parts.remove_at(0)
+        fi
+    si
+
+    end_input() is sent.add("end"); si
+    stop() is _is_stopped = true; si
+si
+
+out(text: string) -> RUN_TEXT => RUN_TEXT(text, true)
+err(text: string) -> RUN_TEXT => RUN_TEXT(text, false)
+well: RunEnding => RunEnding.ENDED(0)
+
+// What an output finds in some parts.
+compared(expected: string, parts: RUN_TEXT[]) -> Editing.OUTPUT is
+    let result = Editing.OUTPUT(expected)
+
+    parts |> each(p => (result.write(p); 0))
+    result.finish()
+
+    return result
+si
+
+// An editor with a file, `run.in` and `run.expected` in a folder.
+class RUNNING(source: string, input: string?, expected: string?, runner: RUNNER, keys: LIST[IO.Key?]) is
+    terminal: TERMINAL
+    folder: string
+
+    init(..) is
+        let name = IO.Path.get_temp_file_name()
+        let place = PLACE()
+
+        IO.File.delete(name)
+        folder = "{name}.d"
+        IO.Directory.create_directory(folder)
+        place.columns = 90
+        place.rows = 10
+
+        let path = IO.Path.combine(folder, "a.ghul")
+
+        IO.File.write_all_text(path, source)
+
+        if input? then
+            IO.File.write_all_text(IO.Path.combine(folder, "run.in"), input)
+        fi
+
+        if expected? then
+            IO.File.write_all_text(IO.Path.combine(folder, "run.expected"), expected)
+        fi
+
+        terminal = TERMINAL(place.columns, place.rows)
+
+        let editor = Editing.EDITOR(Editing.DOCUMENT(path, place), PRESSED(keys, () is si), place, text => terminal.write(text))
+
+        editor.runner = runner
+        editor.run()
+
+        assert !terminal.is_wrong else "the terminal was given something wrong"
+    si
+
+    // Reads the file, and deletes the folder.
+    saved() -> string is
+        let result = IO.File.read_all_text(IO.Path.combine(folder, "a.ghul"))
+
+        IO.Directory.delete(folder, true)
+
+        return result
+    si
+
+    [row: int]: string => terminal[row].replace("[", "").replace("]", "").trim()
+si
+
+run_it: LIST[IO.Key?] => pressed([plain(KeyCode.F5)])
+
+@test()
+output_is_compared_with_what_is_expected() is
+    assert compared("a\nb\n", [out("a\nb"), out("\n")]).different_number == 0
+    assert compared("a\r\nb\r\n", [out("a\nb\r"), out("\n")]).different_number == 0
+    assert compared("a\n", [out("a"), err("warning\n"), out("\n")]).different_number == 0
+
+    let changed = compared("one\ntwo\nthree\n", [out("one\ntw"), out("a\nthree\n")])
+    assert changed.different_number == 2
+    assert changed.different!.text =~ "twa"
+    assert (changed.wanted ?? "") =~ "two"
+
+    let short = compared("one\ntwo\n", [out("one\n")])
+    assert short.different_number == 2 /\ !short.different? /\ (short.wanted ?? "") =~ "two"
+
+    let long = compared("one\n", [out("one\ntwo\n")])
+    assert long.different_number == 2 /\ !long.wanted?
+    assert long.different!.text =~ "two"
+
+    // The spaces and the last line end count too.
+    assert compared("a b\n", [out("a  b\n")]).different_number == 1
+    assert compared("a\n", [out("a")]).different_number == 1
+si
+
+@test()
+all_of_the_output_is_compared_but_only_the_end_is_kept() is
+    let all = 0..10_000 |> map(n => "line {n}\n") |> ARRAY()
+    let output = compared(all |> join(""), all |> map(l => out(l)) |> list())
+
+    assert output.different_number == 0
+    assert output.lines.count <= Editing.OUTPUT.MAX_LINES
+    assert output.left_out + output.lines.count == 10_000
+    assert output.lines[output.lines.count - 1].text =~ "line 9999"
+
+    let early = compared("first\n{all |> skip(1) |> join("")}", all |> map(l => out(l)) |> list())
+    assert early.different_number == 1
+
+    // A line that never ends is cut, and all of it is still compared.
+    let length = 3_000_000
+    let one = compared("{"".pad_right(length, 'x')}!\n", [out("".pad_right(length, 'x')), out("?\n")])
+    assert one.lines[0].text.length <= Editing.OUTPUT.MAX_LENGTH
+    assert one.different_number == 1
+si
+
+@test()
+escape_sequences_are_not_shown() is
+    let output = Editing.OUTPUT(null)
+
+    output.write(out("\u001B[3"))
+    output.write(out("1mred\u001B[m and\r\n"))
+
+    assert output.lines[0].text =~ "red and"
+si
+
+@test()
+characters_can_come_in_two_parts() is
+    let decoder = Editing.DECODER()
+    let bytes = Text.Encoding.utf8.get_bytes("aé€😀z")
+    let text = bytes |> map(b => decoder.decode([b] |> ARRAY())) |> join("")
+
+    assert text =~ "aé€😀z"
+si
+
+@test()
+compiler_errors_are_read() is
+    let error = Editing.ERRORS.read("/a b/c.ghul: 4,5..4,17: error: a: message")!
+
+    assert error.path =~ "/a b/c.ghul"
+    assert error.position =~ Editing.Position(3, 4)
+    assert error.message =~ "a: message"
+    assert !Editing.ERRORS.read("/a.ghul: 4,5..4,17: warn: a message")?
+    assert !Editing.ERRORS.read("it was a: error: too")?
+si
+
+@test()
+running_saves_first_and_shows_the_output() is
+    let runner = RUNNER(LIST[RUN_TEXT?]([out("one\ntwo\n")]), well)
+    let s = RUNNING("source", "the input", "one\ntwo\n", runner, all([typed("x"), run_it, pressed([plain(KeyCode.END)])]))
+
+    assert runner.started[0] =~ "a.ghul the input"
+    assert s[0] =~ "xsource"
+    assert s[4] =~ "a.ghul: ended. The output is as expected"
+    assert s[5] =~ "one" /\ s[6] =~ "two"
+    assert !s[9].contains("*")
+    assert s.saved() =~ "xsource"
+si
+
+@test()
+a_line_that_is_not_as_expected_is_marked() is
+    let runner = RUNNER(LIST[RUN_TEXT?]([out("1\n2\n3\n4\n5\n6\n7\nx\n9\n")]), RunEnding.ENDED(3))
+    let s = RUNNING("source", "", "1\n2\n3\n4\n5\n6\n7\n8\n9\n", runner, all([run_it, pressed([plain(KeyCode.END)])]))
+
+    assert s[4] =~ "a.ghul: ended with status 3. Line 8 isn't as expected: it should be \"8\""
+    assert s.terminal[7].starts_with("[x")
+    s.saved()
+si
+
+@test()
+a_program_reads_what_is_typed() is
+    let runner = RUNNER(LIST[RUN_TEXT?]([out("name? "), null, out("hello\n")]), well)
+    let s = RUNNING("source", null, null, runner, all([run_it, typed("bob\n"), typed("x")]))
+
+    assert runner.started[0] =~ "a.ghul typed"
+    assert runner.sent[0] =~ "bob"
+    assert s[4] =~ "a.ghul: ended"
+    assert s[5] =~ "name? bob" /\ s[6] =~ "hello"
+
+    // The keys are for the text again.
+    assert s[0] =~ "xsource"
+    s.saved()
+si
+
+@test()
+escape_goes_back_to_the_text_and_then_stops_and_closes() is
+    let parts = LIST[RUN_TEXT?]([out("wait"), null])
+    let escape = plain(KeyCode.ESCAPE)
+
+    let s = RUNNING("source", null, null, RUNNER(LIST(parts), well), all([run_it, typed("ab")]))
+    assert s[4] =~ "a.ghul: running"
+    assert s[9].starts_with("Input: ab") /\ s[9].ends_with("Escape: back to the text")
+    s.saved()
+
+    let t = RUNNING("source", null, null, RUNNER(LIST(parts), well), all([run_it, pressed([escape]), typed("x"), pressed([escape, plain(KeyCode.END)])]))
+    assert t[0] =~ "xsource"
+    assert t[4] =~ "a.ghul: was stopped"
+    t.saved()
+
+    let u = RUNNING("source", null, null, RUNNER(LIST(parts), well), all([run_it, pressed([escape, escape, plain(KeyCode.END), escape])]))
+    assert u[4] =~ "~"
+    u.saved()
+si
+
+@test()
+errors_open_the_place_and_not_the_old_output() is
+    let runner = RUNNER(LIST[RUN_TEXT?]([err("a.ghul: 3,2..3,4: error: no such name\n!!! failed !!!\n")]), RunEnding.NOT_COMPILED)
+    let s = RUNNING("one\ntwo\nthree", "", "x\n", runner, run_it)
+
+    assert s[4] =~ "a.ghul: couldn't be compiled"
+    assert s[5].contains("no such name")
+    assert s[9].contains("no such name") /\ s[9].ends_with("3:2")
+    s.saved()
+si
+
+@test()
+the_panel_scrolls_while_the_text_has_the_keys() is
+    let runner = RUNNER(LIST[RUN_TEXT?]([out(1::20 |> map(n => "{n}\n") |> join(""))]), well)
+    let s = RUNNING("one\ntwo", "", null, runner, all([run_it, pressed([control(KeyCode.PAGE_UP), control(KeyCode.UP), plain(KeyCode.DOWN)])]))
+
+    assert s[5] =~ "13" /\ s[8] =~ "16"
+    assert s[9].ends_with("2:1")
+    s.saved()
+si

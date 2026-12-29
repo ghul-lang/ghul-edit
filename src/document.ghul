@@ -151,17 +151,47 @@ namespace Editing is
             // Written into the same file, not moved over it, so that it keeps its permissions and the links to it.
             let copy = _name_of_copy()
 
-            _write(copy, bytes, "{path} wasn't saved, because a copy can't be written beside it", true)
-            _write(path, bytes, "{path} may be damaged, but {copy} has the whole text", false)
+            if let why = _write(copy, bytes, true) then
+                throw DocumentException("{path} wasn't saved, because a copy can't be written beside it: {why}")
+            fi
+
+            if let why = _write(path, bytes, false) then
+                if !_is_as_before then
+                    throw DocumentException("{path} may be damaged, but {copy} has the whole text: {why}")
+                fi
+
+                let _ = _delete(copy)
+
+                throw DocumentException("{name} wasn't saved. {why} Your text is still in the editor, so you can save it again after that.")
+            fi
 
             _bytes = bytes
             is_new = false
             text.mark_saved()
 
+            if let why = _delete(copy) then
+                throw DocumentException("saved, but {copy} can't be deleted: {why}")
+            fi
+        si
+
+        // Whether the file is as it was when it was last read or written here, after it couldn't be written.
+        _is_as_before: bool is
             try
-                IO.File.delete(copy)
+                return !is_changed_outside()
+            catch e: DocumentException
+                return false
+            yrt
+        si
+
+        // Gives the reason if it can't.
+        _delete(path: string) -> string? is
+            try
+                IO.File.delete(path)
+                return null
             catch e: IO.IOException
-                throw DocumentException("saved, but {copy} can't be deleted: {e.message}")
+                return e.message
+            catch e: Ghul.UnauthorizedAccessException
+                return e.message
             yrt
         si
 
@@ -182,17 +212,19 @@ namespace Editing is
             throw DocumentException("a copy can't be written beside {path}")
         si
 
-        _write(path: string, bytes: ARRAY[ubyte], failure: string, is_private: bool) is
+        // Gives the reason if it can't.
+        _write(path: string, bytes: ARRAY[ubyte], is_private: bool) -> string? is
             try
                 if is_private then
                     _system.create_private(path)
                 fi
 
                 IO.File.write_all_bytes(path, bytes)
+                return null
             catch e: IO.IOException
-                throw DocumentException("{failure}: {e.message}")
+                return e.message
             catch e: Ghul.UnauthorizedAccessException
-                throw DocumentException("{failure}: {e.message}")
+                return e.message
             yrt
         si
 

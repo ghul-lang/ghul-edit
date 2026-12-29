@@ -67,4 +67,39 @@ printf '\ntwice(n: int) -> int => n * 2\n' > "$work/project/twice.ghul"
 [[ "$(sed -n 2p "$work/project/twice.ghul")" == "double(n: int) -> int => n * 2" ]] || fail "the declaration wasn't renamed"
 [[ "$(head -n 2 "$work/project/main.ghul" | tr '\n' '|')" == "double(3) // twice|double(4)|" ]] || fail "the uses weren't renamed"
 
+# F5 saves, compiles and runs the program, which reads what is typed. Its output is as expected.
+mkdir "$work/runs"
+printf 'use default\nwrite_line("name?")\nwrite_line("hello {IO.Std.read_line()}")\n' > "$work/runs/a.ghul"
+printf 'name?\nhello xé\n' > "$work/runs/run.expected"
+{
+    sleep 0.5; printf '\033[15~'
+    for i in $(seq 300); do if grep -q "name?" <(tail -c 300 "$work/screen"); then break; fi; sleep 0.2; done
+    sleep 0.5; printf 'xé\r'
+    for i in $(seq 100); do if grep -q "The output is as expected" "$work/screen"; then break; fi; sleep 0.2; done
+    printf '\021'
+} | script -qfec "stty rows 12 cols 90; '$edit' '$work/runs/a.ghul'" "$work/screen" > /dev/null
+
+grep -q "ended. The output is as expected" "$work/screen" || fail "the program didn't run as expected"
+
+# An error in the program opens its place. Quitting stops a program that is still running.
+printf 'use default\nwrite_line(nothing)\n' > "$work/runs/a.ghul"
+{
+    sleep 0.5; printf '\033[15~'
+    for i in $(seq 300); do if grep -q "couldn't be compiled" "$work/screen"; then break; fi; sleep 0.2; done
+    sleep 0.5; printf '\021'
+} | script -qfec "stty rows 12 cols 90; '$edit' '$work/runs/a.ghul'" "$work/screen" > /dev/null
+
+grep -q "2:12" "$work/screen" || fail "the editor didn't go to the error"
+
+printf 'use default\nwrite_line("goes on {IO.Path.get_temp_file_name().length}")\nwhile true do write_line("more") od\n' > "$work/runs/b.ghul"
+{
+    sleep 0.5; printf '\033[15~'
+    for i in $(seq 300); do if grep -q "lines aren't shown" "$work/screen"; then break; fi; sleep 0.2; done
+    printf '\033'; sleep 0.5; printf '\033'
+    for i in $(seq 100); do if grep -q "was stopped" "$work/screen"; then break; fi; sleep 0.2; done
+    sleep 0.5; printf '\021'
+} | timeout 120 script -qfec "stty rows 12 cols 90; '$edit' '$work/runs/b.ghul'" "$work/screen" > /dev/null
+
+grep -q "was stopped" "$work/screen" || fail "the program wasn't stopped"
+
 echo "passed: the editor in a real terminal"
