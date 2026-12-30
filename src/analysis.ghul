@@ -432,6 +432,13 @@ namespace Editing is
             return here |> find(p => p.severity == 1) ?? (here |> first())
         si
 
+        /// The problem that a place is in, or null. An error comes before a warning.
+        at(position: Position) -> ANALYSIS_PROBLEM? is
+            let here = problems |> filter(p => !(position < place(p)) /\ position < Position(p.end_line - 1, p.end_column - 1)) |> LIST()
+
+            return here |> find(p => p.severity == 1) ?? (here |> first())
+        si
+
         /// The next problem after a place, or the last one before it. It goes on from the other end of the text.
         next(from: Position, is_backwards: bool) -> ANALYSIS_PROBLEM? =>
             if is_backwards then

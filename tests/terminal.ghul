@@ -199,6 +199,9 @@ class PLACE: Editing.System is
     /// Why it can't copy or paste.
     refusal: IO.Error? public
 
+    /// A file of a library that only the system can read.
+    library: (path: string, name: string, text: string)? public
+
     init() is
         columns = 30
         rows = 6
@@ -206,6 +209,16 @@ class PLACE: Editing.System is
 
     size() -> (columns: int, rows: int)? => (columns = columns, rows = rows)
     create_private(path: string) is si
+    library_name(path: string) -> string? => if let l = library then (if l.path =~ path then l.name else null fi) else null fi
+
+    read(path: string) -> ARRAY[ubyte]? =>
+        if let l = library then
+            if l.path =~ path then Text.Encoding.utf8.get_bytes(l.text) else _on_disk(path) fi
+        else
+            _on_disk(path)
+        fi
+
+    _on_disk(path: string) -> ARRAY[ubyte]? => if IO.File.exists(path) then IO.File.read_all_bytes(path) else null fi
 
     copy(text: string) -> IO.Error? is
         if clipboard? /\ !refusal? then

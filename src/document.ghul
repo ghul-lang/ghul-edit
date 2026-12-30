@@ -167,7 +167,7 @@ namespace Editing is
 
         _read() -> ARRAY[ubyte]? is
             try
-                return if IO.File.exists(path) then IO.File.read_all_bytes(path) else null fi
+                return _system.read(path)
             catch e: IO.IOException
                 throw DocumentException("{path} can't be read: {e.message}")
             catch e: Ghul.UnauthorizedAccessException

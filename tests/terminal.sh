@@ -35,10 +35,10 @@ mouse() {
 mouse | script -qec "stty rows 12 cols 50; TERM=xterm '$edit' '$work/file'" "$work/screen" > /dev/null
 
 printf 'one\ntXwo\nYee\n' | cmp - "$work/file" || fail "the mouse didn't do what it should"
-[[ "$(grep -aoE $'\033\\[\\?100[026][hl]' "$work/screen" | tr -d '\033' | tr '\n' ' ')" == "[?1000h [?1002h [?1006h [?1006l [?1002l [?1000l " ]] || fail "the mouse's reports weren't started and stopped"
+[[ "$(grep -aoE $'\033\\[\\?100[0236][hl]' "$work/screen" | tr -d '\033' | tr '\n' ' ')" == "[?1000h [?1002h [?1006h [?1003h [?1003l [?1002h [?1006l [?1002l [?1000l " ]] || fail "the mouse's reports weren't started and stopped"
 
 mouse | script -qec "stty rows 12 cols 50; TERM=xterm EDIT_MOUSE=none '$edit' '$work/file'" "$work/screen" > /dev/null
-if grep -aqE $'\033\\[\\?100[026]h' "$work/screen"; then fail "the mouse was used"; fi
+if grep -aqE $'\033\\[\\?100[0236]h' "$work/screen"; then fail "the mouse was used"; fi
 
 # The compiler finds the mistake in a file without a project.
 printf 'use default\nwrite_line("{[1].cont}")\n[1]' > "$work/file.ghul"
