@@ -570,7 +570,7 @@ si
 
 @test()
 an_answer_about_a_new_line_can_come_while_the_user_types() is
-    for late in 0::12 do
+    for late in [0, 5, 15, 25, 35] do
         let written = indented("f() is", [typed("\nx\ny")], late)
 
         assert written =~ "f() is\n    x\n    y" else "{late}: {written}"
@@ -586,7 +586,7 @@ si
 
 @test()
 names_are_shown_in_a_line_that_moves_meanwhile() is
-    for late in 0::12 do
+    for late in [0, 5, 15, 25, 35] do
         let written = indented("f() is", [typed("\nx."), pause(), pause(), pause(), pause(), pause(), pause(), pause(), pause(), pause(), pause(), pressed([plain(IO.KeyCode.TAB)])], late)
 
         assert written =~ "f() is\n    x.add" else "{late}: {written}"
