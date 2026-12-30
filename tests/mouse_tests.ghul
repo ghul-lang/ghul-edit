@@ -224,3 +224,134 @@ a_click_changes_between_the_text_and_the_input() is
     assert runner.sent |> join("|") =~ "me"
     assert s.saved() =~ "one\ntXwo\n"
 si
+
+// Keys and the mouse in real time: each null is a rest of 700 milliseconds.
+class RESTING(inputs: LIST[IO.Input?]): Editing.Keys is
+    REST: long static => 700L
+
+    _next: int
+    _time: Time.Stopwatch
+
+    init(..) is _time = Time.Stopwatch.start_new(); si
+
+    is_waiting: bool => _next >= inputs.count \/ inputs[_next]?
+
+    read(wait_ms: int) -> IO.Input? is
+        if _next >= inputs.count then
+            return null
+        elif let input = inputs[_next] then
+            _next = _next + 1
+            _time.restart()
+
+            return input
+        fi
+
+        Concurrency.sleep(min(wait_ms, 50)).wait()
+
+        if _time.elapsed_milliseconds >= REST then
+            _next = _next + 1
+            _time.restart()
+        fi
+
+        return null
+    si
+si
+
+moves(places: (row: int, column: int)[]) -> LIST[IO.Input?] =>
+    LIST[IO.Input?]([
+        IO.Input.MOUSE(IO.MouseEvent(MouseAction.MOVE, IO.MouseButton.NONE, p.row, p.column, false, false, false))
+        for p in places
+    ])
+
+rest: LIST[IO.Input?] is
+    let result = LIST[IO.Input?]()
+
+    result.add(null)
+
+    return result
+si
+
+// What the terminal has after the mouse has moved over some source, and rested.
+pointed(content: string, checker: CHECKER, parts: LIST[IO.Input?][]) -> TERMINAL is
+    let path = "{IO.Path.get_temp_file_name()}.ghul"
+    let place = PLACE()
+    let terminal = TERMINAL(place.columns, place.rows)
+
+    IO.File.write_all_text(path, content)
+
+    let editor = Editing.EDITOR(Editing.DOCUMENT(path, place), RESTING(all(([rest] ++ parts) |> list())), place, text => terminal.write(text))
+
+    editor.analyzer = checker
+    editor.run()
+    IO.File.delete(path)
+    assert !terminal.is_wrong else "the terminal was given something wrong"
+
+    return terminal
+si
+
+hovers(checker: CHECKER) -> LIST[string] => checker.requests |> filter(r => r.contains("\"hover\"")) |> LIST()
+
+@test()
+a_name_is_described_once_the_pointer_rests_on_it() is
+    let checker = CHECKER()
+    let shown = pointed("one\ntwo three\nfour\n", checker, [moves([(row = 0, column = 1), (row = 1, column = 1), (row = 1, column = 5)]), rest])
+
+    // The box is under the name, and the cursor stays where it is.
+    assert shown[1] =~ "two three" /\ shown[2].contains("x: int") /\ shown[3].contains("What it does.")
+    assert shown[2].index_of("x: int") == 6
+    assert shown[5].contains("1:1")
+
+    // There is one request, for the last place.
+    assert hovers(checker).count == 1 /\ hovers(checker)[0].contains("\"line\":2,\"column\":6")
+si
+
+@test()
+the_description_goes_away_with_a_move_or_a_key() is
+    let there = moves([(row = 1, column = 5)])
+
+    assert !(0..6 |> any(i => pointed("one\ntwo three\n", CHECKER(), [there, rest, moves([(row = 1, column = 4)])])[i].contains("x: int")))
+
+    // Escape only closes it, and another key does what it does.
+    let typed_after = pointed("one\ntwo three\n", CHECKER(), [there, rest, LIST[IO.Input?]([IO.Input.KEY(plain(KeyCode.ESCAPE)), IO.Input.KEY(key_for('z'))])])
+
+    assert typed_after[0] =~ "zone" /\ !(0..6 |> any(i => typed_after[i].contains("x: int")))
+si
+
+@test()
+the_description_is_on_the_screen_and_beside_the_name() is
+    let long = "{"".pad_right(25)}name\n"
+    let content = "\n\n\n\n{long}"
+
+    // At the bottom it is above the name, and at the right it starts further left.
+    let shown = pointed(content, CHECKER(), [moves([(row = 4, column = 26)]), rest])
+
+    assert shown[4].ends_with("name")
+    assert shown[2].contains("x: int") /\ shown[3].contains("What it does.")
+si
+
+@test()
+nothing_is_asked_where_there_is_not_a_name() is
+    let checker = CHECKER()
+    let content = "a + b\n"
+
+    for place in [(row = 0, column = 2), (row = 0, column = 20), (row = 3, column = 0), (row = 5, column = 1)] do
+        let shown = pointed(content, checker, [moves([place]), rest])
+
+        assert shown[0] =~ "a + b" /\ shown[1] =~ ""
+    od
+
+    // Not while a list is open either.
+    pointed(content, checker, [LIST[IO.Input?]([IO.Input.KEY(control('k'))]), moves([(row = 0, column = 0)]), rest])
+    assert hovers(checker).count == 0
+si
+
+@test()
+a_problem_under_the_pointer_is_described() is
+    let shown = pointed("one bad\ntwo\n", CHECKER(), [moves([(row = 0, column = 5)]), rest])
+
+    assert shown[1].contains("this is bad") /\ shown[2].contains("x: int")
+
+    let beside = pointed("one bad\ntwo\n", CHECKER(), [moves([(row = 0, column = 1)]), rest])
+
+    assert beside[1].contains("x: int") /\ !beside[1].contains("this is bad")
+si

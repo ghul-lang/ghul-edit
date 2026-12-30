@@ -80,7 +80,7 @@ The wheel scrolls the text and leaves the cursor where it is. When you type, the
 the pointer is over a program's output, the wheel scrolls that instead.
 
 A click moves the cursor. Ctrl-click a name to go to its declaration. To select text, drag over it. To scroll while you select, drag below the text or to its top
-row. In a list, a click chooses a row.
+row. In a list, a click chooses a row. If you rest the pointer on a name in a `.ghul` file, the editor describes it.
 
 In most terminals, hold Shift while you use the mouse to get the terminal's own selection instead of the editor's. You
 can then copy text to another program or paste with the middle button. If you always want the terminal's own selection,
@@ -141,7 +141,8 @@ When you type a `.`, or press Ctrl-Space, the editor lists the names that you ca
 list. To choose a name, use the arrows, then press Enter or Tab. Escape closes the list.
 
 Ctrl-E shows the declaration and the documentation of the name at the cursor, and the whole message if the line has an
-error or a warning. While the cursor is in the arguments of a call, the bottom row shows the function's parameters.
+error or a warning. To see the same without moving the cursor, rest the pointer on the name for half a second. While the
+cursor is in the arguments of a call, the bottom row shows the function's parameters.
 
 Ctrl-D goes to the declaration of the name at the cursor, and opens the file that it's in. If the name has several
 declarations, the editor lists them. Ctrl-B goes back.

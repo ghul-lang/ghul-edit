@@ -1,4 +1,6 @@
 namespace Editing is
+    use default
+
     /// What the editor needs of the system beside the runtime's files. A program implements it for the system that it is for.
     trait System open is
         /// The size of the terminal, or null if it isn't known.
@@ -17,6 +19,17 @@ namespace Editing is
         /// Reads the text that is on the system's clipboard, or returns why it can't. If this returns null, the editor pastes
         /// what was last copied in it.
         paste() -> Ghul.Result[string, IO.Error]? => null
+
+        /// Returns what to call a file of a library that comes with the system, or null for any other file. The user can only read a file
+        /// that has such a name. The editor recognizes the libraries that a build fetches itself.
+        ///
+        /// - path: the file's whole path, as the analyzer names it
+        library_name(path: string) -> string? => null
+
+        /// Returns the bytes of a file, or null if it doesn't exist. A system can read the files of its libraries in another way here.
+        ///
+        /// Throws an `IO.IOException` or a `Ghul.UnauthorizedAccessException` if the file can't be read.
+        read(path: string) -> ARRAY[ubyte]? => if IO.File.exists(path) then IO.File.read_all_bytes(path) else null fi
     si
 
     /// Where keys and the mouse's reports come from.
@@ -29,7 +42,7 @@ namespace Editing is
         /// Whether something can be read without waiting, or the input has ended.
         is_waiting: bool
 
-        /// Asks for the mouse's reports, if they can come from here.
+        /// Asks for the mouse's reports, if they can come from here. The editor uses those of moves without a button too, but doesn't need them.
         start_mouse() is si
 
         /// Stops the mouse's reports.
@@ -42,7 +55,7 @@ namespace Editing is
 
         read(wait_ms: int) -> IO.Input? => IO.Keyboard.read_input(wait_ms)
         is_waiting: bool => IO.Keyboard.available
-        start_mouse() is IO.Mouse.start(); si
+        start_mouse() is IO.Mouse.start(true); si
         stop_mouse() is IO.Mouse.stop(); si
     si
 si

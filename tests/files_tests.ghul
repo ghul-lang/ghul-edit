@@ -12,6 +12,9 @@ class FILES(files: (name: string, content: string)[]) is
 
     refusal: ((string) -> string?)? public
 
+    /// A file of a library that only the system can read.
+    library: (path: string, name: string, text: string)? public
+
     init(..) is
         folder = "{IO.Path.get_temp_file_name()}.folder"
         terminal = TERMINAL(80, 14)
@@ -30,6 +33,7 @@ class FILES(files: (name: string, content: string)[]) is
     edit(name: string, keys: LIST[IO.Input?][], analyzer: Editing.Analyzer?, is_folder: bool) is
         let place = PLACE()
 
+        place.library = library
         place.columns = terminal.columns
         place.rows = terminal.rows
 
@@ -363,6 +367,23 @@ a_declaration_in_a_library_is_shown_and_cannot_be_changed() is
 
     // Nothing is asked about it when the editor quits.
     let _ = status(all([typed("x"), pressed([control('q')])]))
+    files.delete()
+si
+
+@test()
+a_library_file_can_come_from_the_system() is
+    let files = FILES([(name = "main.ghul", content = "main one\n")])
+    let checker = CHECKER()
+
+    // It is below the project's folder, but isn't on the disk.
+    let path = files.at("system/apart.ghul")
+
+    files.library = (path = path, name = "the system: apart.ghul", text = "one\ntwo bad\n")
+    checker.declared.add((path = path, line = 2, column = 5))
+    files.edit("main.ghul", [pressed([plain(KeyCode.F12)]), pause(), typed("x")], checker)
+
+    assert files.status.starts_with("the system: apart.ghul read-only") /\ files.status.contains("you can't change a library")
+    assert files.is_shown("two bad") /\ !IO.File.exists(path)
     files.delete()
 si
 

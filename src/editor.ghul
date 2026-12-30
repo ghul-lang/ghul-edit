@@ -47,6 +47,9 @@ namespace Editing is
         ROWS_FOR_WHEEL: int static => 3
         COLUMNS_FOR_DRAG: int static => 4
 
+        // How long the pointer has to rest on a name before it is described, in milliseconds.
+        REST: int static => 500
+
         // A key that comes this soon after Enter was pasted, not typed.
         PASTE_WAIT: int static => 15
 
@@ -116,8 +119,14 @@ namespace Editing is
         _names: CHOICES?
         _names_start: Position
 
-        // What is shown about the name at the cursor.
+        // What is shown about a name or a line, and the place of that, or null if that is the cursor.
         _about: LIST[string]?
+        _about_place: Position?
+
+        // Where the pointer last moved to on the screen, the time since then, and whether what it is on hasn't been asked about yet.
+        _pointer: (row: int, column: int)
+        _pointer_time: Time.Stopwatch
+        _is_pointing: bool
 
         // The call that the cursor is in, and the cursor and the text when it was asked about.
         _call: (text: string, from: int, to: int)?
@@ -191,6 +200,8 @@ namespace Editing is
             _run_folder = _folder
             _save_path = ""
             _call_version = -1
+            _pointer = (row = 0, column = 0)
+            _pointer_time = Time.Stopwatch.start_new()
             _wanted = ""
             _replacement = ""
             _renamed = ""
@@ -391,12 +402,17 @@ namespace Editing is
             _ask_call()
 
             while left > 0 do
+                _describe_pointed()
+
                 if _update_output() \/ _update_analysis() \/ _to_open.count > 0 then
                     return null
                 fi
 
                 let is_waiting = (_checks? /\ _checks.is_waiting) \/ (_panel? /\ !_panel.ending?)
-                let time = if is_waiting then REPLY_WAIT else left fi
+                let time =
+                    if is_waiting then REPLY_WAIT
+                    elif _is_pointing then clamp(REST - int(_pointer_time.elapsed_milliseconds), REPLY_WAIT, max(left, REPLY_WAIT))
+                    else left fi
 
                 if let input = _read(time) then
                     return input
@@ -485,6 +501,7 @@ namespace Editing is
             when IO.MouseAction.WHEEL_UP then _turn_wheel(event.row, -ROWS_FOR_WHEEL)
             when IO.MouseAction.WHEEL_DOWN then _turn_wheel(event.row, ROWS_FOR_WHEEL)
             when IO.MouseAction.RELEASE then _is_dragging = false
+            when IO.MouseAction.MOVE then _point(event.row, event.column)
             when IO.MouseAction.DRAG then
                 if _is_dragging then
                     _drag(event.row, min(event.column, _screen.columns - 1))
@@ -496,8 +513,98 @@ namespace Editing is
             esac
         si
 
+        // The pointer has moved to a character of the screen. What is there is described when it has rested.
+        _point(row: int, column: int) is
+            _pointer = (row = row, column = column)
+            _pointer_time.restart()
+            _is_pointing = true
+
+            if _about_place? then
+                _about = null
+            fi
+        si
+
+        // The place in the text that the pointer is on, or null if it isn't on a character.
+        _pointed_at() -> Position? is
+            let line = view.top + _pointer.row
+
+            if _pointer.row >= _rows \/ line >= view.text.count then
+                return null
+            fi
+
+            let text = view.text[line]
+            let column = view.left + _pointer.column
+
+            return if column < Line.column_of(text, text.length) then Position(line, Line.index_at(text, column)) else null fi
+        si
+
+        // Where the name that a place is in starts, or the place itself.
+        _name_start(place: Position) -> Position is
+            let line = view.text[place.line]
+            let start mut = place.column
+
+            if Line.is_in_name(line[start]) then
+                while start > 0 /\ Line.is_in_name(line[start - 1]) do
+                    start = start - 1
+                od
+            fi
+
+            return Position(place.line, start)
+        si
+
+        // Once the pointer has rested, asks what is under it. This is one request, however far the pointer moved before.
+        _describe_pointed() is
+            if !_is_pointing \/ _pointer_time.elapsed_milliseconds < REST then
+                return
+            fi
+
+            let analysis = _analysis
+
+            // One question at a time: the one that the user asked with a key comes first.
+            if analysis? /\ !analysis.has_failed /\ !analysis.unavailable? /\ analysis.has_query then
+                return
+            fi
+
+            _is_pointing = false
+
+            if !analysis? \/ analysis.has_failed \/ analysis.unavailable? \/ !analysis.is_ready \/ _is_covered then
+                return
+            fi
+
+            if let place = _pointed_at() then
+                let shown = (top = view.top, left = view.left, version = view.text.version)
+                let file = _file
+                let pointer = _pointer
+
+                let show = (reply: string?) is
+                    if
+                        !_is_pointing /\ _pointer =~ pointer /\ _file == file /\ !_is_covered /\
+                        shown =~ (top = view.top, left = view.left, version = view.text.version)
+                    then
+                        let parts = _described(analysis.at(place), reply)
+
+                        if parts.count > 0 then
+                            _about = parts
+                            _about_place = _name_start(place)
+                        fi
+                    fi
+                si
+
+                if Line.is_in_name(view.text[place.line][place.column]) then
+                    analysis.ask(QUERY(ANALYSIS_MESSAGES.hover(analysis.path, place.line + 1, place.column + 1), reply is show(reply); si))
+                else
+                    show(null)
+                fi
+            fi
+        si
+
+        // Whether something is open that comes before a description of what the pointer is on.
+        _is_covered: bool => _list? \/ _question? \/ _names? \/ _about? \/ _is_dragging
+
         // Scrolls what is under the pointer.
         _turn_wheel(row: int, count: int) is
+            _is_pointing = false
+
             if let list = _list then
                 list.move(count)
             elif row >= _rows /\ row < _rows + _panel_rows then
@@ -511,6 +618,7 @@ namespace Editing is
 
         _click(event: IO.MouseEvent) is
             _is_dragging = false
+            _is_pointing = false
 
             if let list = _list then
                 if event.row >= _rows /\ event.row < _rows + _list_rows then
@@ -565,6 +673,7 @@ namespace Editing is
             let is_escape = key.code == IO.KeyCode.ESCAPE /\ _about?
 
             _about = null
+            _is_pointing = false
 
             try
                 if is_escape then
@@ -1404,17 +1513,25 @@ namespace Editing is
 
         // Whether a file is one of the project's, and not a library's.
         _is_own(path: string) -> bool =>
-            !_libraries.contains_key(path) /\ ((_files |> any(f => f.path =~ path)) \/ FOLDER.has(_folder, path) \/ _is_other(path))
+            !_libraries.contains_key(path) /\ !_system.library_name(path)? /\ ((_files |> any(f => f.path =~ path)) \/ FOLDER.has(_folder, path) \/ _is_other(path))
 
         // What to call a file that the analyzer has named. If it is a library's, it can only be read from now on.
         _name_in(path: string) -> string is
             if _is_own(path) then
                 return FOLDER.name_in(_folder, path)
             elif !_libraries.contains_key(path) then
-                _libraries[path] = FOLDER.name_in_library(path)
+                _libraries[path] = _system.library_name(path) ?? FOLDER.name_in_library(path)
             fi
 
             return _libraries[path]
+        si
+
+        _can_read(path: string) -> bool is
+            try
+                return _system.read(path)?
+            catch e: Ghul.Exception
+                return false
+            yrt
         si
 
         _go_to(place: (path: string, position: Position)) is
@@ -1422,7 +1539,7 @@ namespace Editing is
             let name = _name_in(place.path)
 
             // Opening it as a new file would only hide that the library isn't there.
-            if !_is_own(place.path) /\ !IO.File.exists(place.path) then
+            if !_is_own(place.path) /\ !_can_read(place.path) then
                 _message = "this is declared in {name}, which can't be read"
             elif _show(place.path) then
                 _places.add(from)
@@ -1478,16 +1595,18 @@ namespace Editing is
 
             _message = if has_room then message else "" fi
             _about = if has_room then null else LIST[string]([message]) fi
+            _about_place = null
         si
 
-        _show_about(analysis: ANALYSIS, reply: string) is
+        // What a problem and a reply say about a name.
+        _described(problem: Ghul.Repl.ANALYSIS_PROBLEM?, reply: string?) -> LIST[string] is
             let parts = LIST[string]()
 
-            if let problem = analysis.at(view.cursor.line) then
+            if problem? then
                 parts.add(problem.message)
             fi
 
-            if let about = ANALYSIS_MESSAGES.described(reply) then
+            if let r = reply, about = ANALYSIS_MESSAGES.described(r) then
                 parts.add(about.signature)
 
                 if let text = about.documentation /\ text.trim().length > 0 then
@@ -1495,9 +1614,16 @@ namespace Editing is
                 fi
             fi
 
+            return parts
+        si
+
+        _show_about(analysis: ANALYSIS, reply: string) is
+            let parts = _described(analysis.at(view.cursor.line), reply)
+
             if parts.count > 0 then
                 _message = ""
                 _about = parts
+                _about_place = null
             else
                 _message = "there isn't a name here"
             fi
@@ -2028,9 +2154,8 @@ namespace Editing is
 
         // What is shown over the text, or null.
         _box() -> BOX? is
-            let row = view.cursor.line - view.top
-
             if let names = _names then
+                let row = view.cursor.line - view.top
                 let start = Line.column_of(view.text[_names_start.line], _names_start.column)
 
                 // The space before each name is in the column before the word.
@@ -2038,7 +2163,9 @@ namespace Editing is
             elif let about = _about then
                 let width = min(_screen.columns, 80) - 2
                 let lines = about |> flat_map(part => Drawing.wrap(part, width)) |> map(l => (text = " {l}", is_selected = false))
-                let start = Line.column_of(view.text[view.cursor.line], view.cursor.column)
+                let place = _about_place ?? view.cursor
+                let row = place.line - view.top
+                let start = Line.column_of(view.text[place.line], place.column)
 
                 return BOX(row, start - view.left, lines |> list(), _screen.columns, _rows)
             fi
@@ -2068,7 +2195,7 @@ namespace Editing is
         si
 
         _draw() is
-            if _names? \/ _about? then
+            if _names? \/ (_about? /\ !_about_place?) then
                 view.follow()
             fi
 
