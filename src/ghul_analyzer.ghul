@@ -1,9 +1,12 @@
 namespace Editing is
     use default
-    use Ghul.Repl.ANALYSIS_MESSAGES
+    use Analysis.Protocol.DIAGNOSTIC
+    use Analysis.Protocol.EDIT_FILE
+    use Analysis.Protocol.LOCATION_DTO
+    use Analysis.Protocol.Request
+    use Analysis.Protocol.Response
 
-    /// A connection to the ghūl compiler's analyzer, which reads requests and writes replies. Each is a line that `ANALYSIS_MESSAGES`
-    /// makes or reads.
+    /// A connection to the ghūl compiler's analyzer. That reads requests and writes replies, and each is a line of JSON.
     trait AnalyzerConnection open is
         /// Starts the analyzer. The editor calls this once, when the first file that can be checked is open.
         start() is si
@@ -11,13 +14,12 @@ namespace Editing is
         /// Whether it can take a request yet. Until then, `take` gives it time to start.
         is_ready: bool
 
-        /// Sends a request, without waiting for it to arrive. If the reply to an edit says that it isn't complete, the editor asks for
-        /// `compile` when the user stops typing.
+        /// Sends a request, without waiting for it to arrive.
         send(request: string)
 
-        /// The next reply that has come, or null if there isn't one yet. If the analyzer can't answer now but can later, the reply
-        /// has the kind "unavailable", and a "message" that says why. The editor shows that beside the problems that it has, and sends
-        /// the text again after a second.
+        /// The next line that has come, or null if there isn't one yet. Give the editor the line that the compiler writes first too: it says
+        /// what the compiler can do, such as finding blocks. If the analyzer can't answer now but can later, give it an object with the
+        /// `kind` "unavailable", and a `message` that says why. The editor sends the text again after a second.
         take() -> string?
 
         /// Says that the editor has closed a file, after it has sent the text that the file has on the disk. An analyzer that reads
@@ -40,54 +42,258 @@ namespace Editing is
     ///
     /// - connection: where the requests go
     class GHUL_ANALYZER(connection: AnalyzerConnection): Analyzer is
+        // The requests that only need the text.
+        BLOCKS: string static => "blocks"
+        FORMAT_ON_TYPE: string static => "format_on_type"
+
         _connection
 
-        // Gets the reply about a call, if one is due.
-        _for_call: ((CALL_DESCRIPTION?) -> void)?
+        // Gets the reply to the question, or null if there won't be one.
+        _answer: ((Response?) -> void)?
+
+        // The same for each request that only needs the text, in the order that they were sent.
+        _text_answers: LIST[(Response?) -> void]
 
         is_ready: bool => _connection.is_ready
         failure: string? => _connection.failure
         others: (path: string, source: string)[] => _connection.others
         is_guess: bool => _connection.is_guess
+        finds_blocks: bool
+        indents: bool
+
+        init(..) is _text_answers = LIST[(Response?) -> void]() si
 
         start() is _connection.start(); si
 
         close(path: string) is _connection.close(path); si
 
-        send(request: string) is _connection.send(request); si
+        check(files: Iterable[(path: string, source: string)]) is
+            _send(Request.EDIT(files |> map(f => EDIT_FILE(f.path, f.source)) |> LIST()))
+        si
+
+        check_rest() is _send(Request.COMPILE); si
+
+        describe(path: string, place: Position, answer: (DESCRIPTION?) -> void) is
+            _ask(Request.HOVER(path, place.line + 1, place.column + 1), reply is
+                if let hover: Response.HOVER = reply /\ hover.signature.length > 0 then
+                    answer(DESCRIPTION(hover.signature, hover.doc))
+                else
+                    answer(null)
+                fi
+            si)
+        si
 
         call_at(path: string, place: Position, answer: (CALL_DESCRIPTION?) -> void) is
-            _for_call = answer
-            _connection.send(ANALYSIS_MESSAGES.call(path, place.line + 1, place.column + 1))
+            _ask(Request.SIGNATURE(path, place.line + 1, place.column + 1), reply is
+                answer(if let call: Response.SIGNATURE = reply then _call_in(call) else null fi)
+            si)
         si
 
-        take() -> string? is
-            let reply = _connection.take()
+        names_at(path: string, place: Position, is_member: bool, answer: (LIST[NAME]) -> void) is
+            _ask(Request.COMPLETE(path, place.line + 1, place.column + 1, is_member), reply is
+                if let names: Response.COMPLETION = reply then
+                    answer(names.items |> map(i => NAME(i.name, i.description)) |> LIST())
+                fi
+            si)
+        si
 
-            if let r = reply, answer = _for_call then
-                case ANALYSIS_MESSAGES.kind_of(r) ?? ""
-                when "signature", "error", "unavailable" then
-                    _for_call = null
-                    answer(_call_in(r))
+        declarations_of(path: string, place: Position, answer: (LIST[(path: string, position: Position)]) -> void) is
+            _ask(Request.DEFINITION(path, place.line + 1, place.column + 1), reply is
+                if let found: Response.DEFINITION = reply then
+                    answer(_places(found.locations))
+                fi
+            si)
+        si
+
+        uses_of(path: string, place: Position, answer: (LIST[(path: string, position: Position)]) -> void) is
+            _ask(Request.REFERENCES(path, place.line + 1, place.column + 1), reply is
+                if let found: Response.REFERENCES = reply then
+                    answer(_places(found.locations))
+                fi
+            si)
+        si
+
+        rename(path: string, place: Position, new_name: string, answer: (LIST[(path: string, part: REPLACEMENT)]) -> void) is
+            _ask(Request.RENAME(path, place.line + 1, place.column + 1, new_name), reply is
+                if let found: Response.RENAME = reply then
+                    // The end is the last character, and columns count from 1. So as an index, it is the one after that.
+                    answer(
+                        found.edits
+                            |> map(e => (
+                                path = e.file,
+                                part = REPLACEMENT(_place(e.start_line, e.start_column), Position(e.end_line - 1, e.end_column), e.new_name)))
+                            |> LIST())
+                fi
+            si)
+        si
+
+        format(path: string, source: string, answer: (string?) -> void) is
+            _ask(Request.FORMAT(path, source), reply is
+                answer(if let formatted: Response.FORMAT = reply then formatted.text else null fi)
+            si)
+        si
+
+        block_at(path: string, place: Position, answer: (LIST[(from: Position, to: Position)]) -> void) is
+            _ask_about_text(Request.BLOCKS(path, place.line + 1, place.column + 1), reply is
+                if let block: Response.BLOCKS = reply then
+                    answer(
+                        block.words
+                            |> map(w => (from = _place(w.start_line, w.start_column), to = _place(w.end_line, w.end_column)))
+                            |> LIST())
+                fi
+            si)
+        si
+
+        indentation_at(path: string, place: Position, typed: string, answer: (string?) -> void) is
+            _ask_about_text(Request.FORMAT_ON_TYPE(path, place.line + 1, place.column + 1, typed), reply is
+                if let found: Response.FORMAT_ON_TYPE = reply /\ found.edits.count > 0 then
+                    answer(found.edits[0].new_text)
                 else
-                esac
+                    answer(null)
+                fi
+            si)
+        si
+
+        take() -> AnalyzerReply? is
+            while let line = _connection.take() do
+                if let reply = _read(line) then
+                    return reply
+                fi
+            od
+
+            return null
+        si
+
+        _send(request: Request) is _connection.send(Json.write(Json.to_json(request))) si
+
+        _ask(request: Request, answer: (Response?) -> void) is
+            _answer = answer
+            _send(request)
+        si
+
+        _ask_about_text(request: Request, answer: (Response?) -> void) is
+            _text_answers.add(answer)
+            _send(request)
+        si
+
+        _finish(reply: Response?) -> AnalyzerReply is
+            let answer = _answer
+
+            _answer = null
+
+            if answer? then
+                answer(reply)
             fi
 
-            return reply
+            return AnalyzerReply.ANSWERED(reply?)
         si
 
-        _call_in(reply: string) -> CALL_DESCRIPTION? is
-            let call = ANALYSIS_MESSAGES.called(reply)
+        _finish_about_text(reply: Response?) -> AnalyzerReply is
+            if _text_answers.count > 0 then
+                let answer = _text_answers[0]
 
-            if !call? then
+                _text_answers.remove_at(0)
+                answer(reply)
+            fi
+
+            return AnalyzerReply.TEXT_ANSWERED
+        si
+
+        // Gives null if the line isn't for the editor. A newer compiler can write some that this doesn't know.
+        _read(line: string) -> AnalyzerReply? is
+            let value = _parsed(line)
+
+            if value? /\ _text_of(value, "kind") =~ "unavailable" then
+                _finish(null)
+                _text_answers |> each(answer => answer(null))
+                _text_answers.clear()
+
+                return AnalyzerReply.UNAVAILABLE(_text_of(value, "message") ?? "the file can't be checked now")
+            fi
+
+            let reply = if value? then _response_of(value) else null fi
+
+            if !reply? then
                 return null
             fi
 
-            let label = call.signatures[call.best]
-            let parameter = if call.current >= 0 /\ call.current < call.parameters.count then call.parameters[call.current] else "" fi
+            return
+                case reply
+                when first: Response.LISTEN then
+                    finds_blocks = _has(first, "blocks")
+                    indents = _has(first, "format-on-type")
+                    null
+                when checked: Response.DIAGNOSTICS then AnalyzerReply.CHECKED(_check_in(checked))
+                when failed: Response.ERROR then
+                    if failed.command =~ BLOCKS \/ failed.command =~ FORMAT_ON_TYPE then _finish_about_text(null) else _finish(null) fi
+                when _: Response.BLOCKS then _finish_about_text(reply)
+                when _: Response.FORMAT_ON_TYPE then _finish_about_text(reply)
+                when _: Response.HOVER then _finish(reply)
+                when _: Response.SIGNATURE then _finish(reply)
+                when _: Response.COMPLETION then _finish(reply)
+                when _: Response.DEFINITION then _finish(reply)
+                when _: Response.REFERENCES then _finish(reply)
+                when _: Response.RENAME then _finish(reply)
+                when _: Response.FORMAT then _finish(reply)
+                else null
+                esac
+        si
+
+        _parsed(line: string) -> Json.Value? is
+            try
+                return Json.parse(line)
+            catch e: Ghul.Exception
+                return null
+            yrt
+        si
+
+        _text_of(value: Json.Value, name: string) -> string? =>
+            if let object: Json.Value.OBJECT = value, member = Json.get(object, name) then Json.as_string(member) else null fi
+
+        _response_of(value: Json.Value) -> Response? is
+            try
+                return cast Response?(Json.from_json(value, typeof Response))
+            catch e: Ghul.Exception
+                return null
+            yrt
+        si
+
+        _has(first: Response.LISTEN, capability: string) -> bool =>
+            if let all = first.capabilities then all |> any(c => c =~ capability) else false fi
+
+        // Hints and what matters less aren't problems.
+        _check_in(reply: Response.DIAGNOSTICS) -> CHECK =>
+            CHECK(
+                reply.checked_paths,
+                reply.diagnostics |> filter(d => d.severity <= 2) |> map(d => _problem_in(d)) |> LIST(),
+                !reply.compile_needed)
+
+        _problem_in(found: DIAGNOSTIC) -> PROBLEM =>
+            PROBLEM(
+                found.path,
+                _place(found.start_line, found.start_column),
+                _place(found.end_line, found.end_column),
+                found.severity == 1,
+                found.message)
+
+        _call_in(call: Response.SIGNATURE) -> CALL_DESCRIPTION? is
+            if call.signatures.count == 0 then
+                return null
+            fi
+
+            let best = call.signatures[clamp(call.best_signature_index, 0, call.signatures.count - 1)]
+            let label = best.label
+            let current = call.current_parameter_index
+            let parameter = if current >= 0 /\ current < best.parameters.count then best.parameters[current] else "" fi
             let start = if parameter.length > 0 then label.index_of(parameter, max(0, label.index_of('('))) else -1 fi
 
             return CALL_DESCRIPTION(label, max(start, 0), if start < 0 then 0 else start + parameter.length fi, call.signatures.count - 1)
         si
+
+        _places(locations: LIST[LOCATION_DTO]) -> LIST[(path: string, position: Position)] =>
+            locations |> filter(l => l.file.length > 0) |> map(l => (path = l.file, position = _place(l.start_line, l.start_column))) |> LIST()
+
+        // The compiler's lines and columns count from 1.
+        _place(line: int, column: int) -> Position => Position(max(0, line - 1), max(0, column - 1))
     si
 si

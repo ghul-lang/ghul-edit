@@ -1,0 +1,21 @@
+namespace Editing is
+    use default
+
+    /// Places in files, such as those where a name is declared or used.
+    namespace Places is
+        /// The places in the order of the files' paths. Each is there once.
+        in_order(places: LIST[(path: string, position: Position)]) -> LIST[(path: string, position: Position)] is
+            let result = LIST[(path: string, position: Position)]()
+
+            for place in places |> sort((a, b) => if a.path =~ b.path then a.position <> b.position else string.compare_ordinal(a.path, b.path) fi) do
+                let last = result.count - 1
+
+                if last < 0 \/ result[last].path !~ place.path \/ !(result[last].position =~ place.position) then
+                    result.add(place)
+                fi
+            od
+
+            return result
+        si
+    si
+si

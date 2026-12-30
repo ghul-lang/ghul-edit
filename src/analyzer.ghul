@@ -3,6 +3,10 @@ namespace Editing is
 
     /// Knows a programming language, and answers the editor's questions about the files that are open. `GHUL_ANALYZER` is the one for
     /// ghūl.
+    ///
+    /// The editor asks one question at a time, about the newest text that the analyzer has been sent. `take` calls the question's function
+    /// with the answer. If the analyzer can't answer, the function gets null, or isn't called if it doesn't take that. `block_at` and
+    /// `indentation_at` are different: the editor can ask those at any time, and several of them before the first answer.
     trait Analyzer open is
         /// Starts it. The editor calls this once, when the first file that can be checked is open.
         start()
@@ -10,18 +14,53 @@ namespace Editing is
         /// Whether it can take a request yet. Until then, `take` gives it time to start.
         is_ready: bool
 
-        /// Finds the call that a place is in the arguments of. The editor doesn't ask anything else before the reply has come.
-        ///
-        /// - path: the file's whole path
-        /// - place: a place in the newest text that the analyzer has been sent
-        /// - answer: gets the call, or null if the place isn't in one. `take` calls this
+        /// Gives it the whole text of some files. The others stay as they are. The reply is `CHECKED`.
+        check(files: Iterable[(path: string, source: string)])
+
+        /// Asks for what the last reply left out, if that wasn't complete. The reply is `CHECKED`.
+        check_rest()
+
+        /// Finds what the name at a place is.
+        describe(path: string, place: Position, answer: (DESCRIPTION?) -> void)
+
+        /// Finds the call that a place is in the arguments of.
         call_at(path: string, place: Position, answer: (CALL_DESCRIPTION?) -> void)
 
-        /// Sends a request that doesn't have a method here yet. It is a line that `ANALYSIS_MESSAGES` makes.
-        send(request: string)
+        /// Finds the names that can be written at a place. Functions with the same name are each there.
+        ///
+        /// - is_member: whether the place is just after a `.`
+        names_at(path: string, place: Position, is_member: bool, answer: (LIST[NAME]) -> void)
 
-        /// The next reply that has come, or null if there isn't one yet. It is a line that `ANALYSIS_MESSAGES` reads.
-        take() -> string?
+        /// Finds where the name at a place is declared, which can be several places.
+        declarations_of(path: string, place: Position, answer: (LIST[(path: string, position: Position)]) -> void)
+
+        /// Finds where the project uses what the name at a place stands for. A place can be there several times.
+        uses_of(path: string, place: Position, answer: (LIST[(path: string, position: Position)]) -> void)
+
+        /// Finds what to replace so that what the name at a place stands for has another name. A replacement can be there several times.
+        rename(path: string, place: Position, new_name: string, answer: (LIST[(path: string, part: REPLACEMENT)]) -> void)
+
+        /// Formats the text of a file. If that has a syntax error, the answer is the same text.
+        format(path: string, source: string, answer: (string?) -> void)
+
+        /// Whether it can answer `block_at`. If not, the editor finds only the other ends of brackets.
+        finds_blocks: bool => false
+
+        /// Finds the words of the block that a word at a place belongs to, such as `if`, `then` and `fi`, in the order of the text. There
+        /// aren't any if the word doesn't belong to one.
+        block_at(path: string, place: Position, answer: (LIST[(from: Position, to: Position)]) -> void) is si
+
+        /// Whether it can answer `indentation_at`. If not, each new line starts as far in as the one before it.
+        indents: bool => false
+
+        /// Finds what a line should start with, after something was typed in it. The answer is null if the line is right as it is.
+        ///
+        /// - place: the place just after what was typed
+        /// - typed: a line end, if the line is new, or the last character of a word
+        indentation_at(path: string, place: Position, typed: string, answer: (string?) -> void) is si
+
+        /// The next reply that has come, or null if there isn't one yet.
+        take() -> AnalyzerReply?
 
         /// Says that the editor has closed a file, after it has sent the text that the file has on the disk.
         ///
@@ -37,6 +76,52 @@ namespace Editing is
         /// Whether `others` can also be programs of their own. They are then left out if the file has fewer errors without them.
         is_guess: bool
     si
+
+    /// What came from an analyzer.
+    union AnalyzerReply is
+        /// What it found in the files that it checked. It can also send this without a request.
+        CHECKED(check: CHECK)
+
+        /// The end of a question. Its function has been called, unless the analyzer couldn't answer.
+        ///
+        /// - is_answered: whether it could
+        ANSWERED(is_answered: bool)
+
+        /// The end of a `block_at` or an `indentation_at`.
+        TEXT_ANSWERED
+
+        /// It can't answer anything now, but can later. The editor shows why, beside the problems that it has, and sends the text again
+        /// after a second.
+        UNAVAILABLE(why: string)
+    si
+
+    /// The problems in the files that an analyzer checked. It says nothing about any other file.
+    ///
+    /// - paths: the files
+    /// - problems: what it found in them
+    /// - is_complete: whether that is everything. If not, `check_rest` asks for the rest
+    class CHECK(paths: Collections.List[string] public, problems: LIST[PROBLEM] public, is_complete: bool public);
+
+    /// An error or a warning.
+    ///
+    /// - path: the file that it is in
+    /// - from: where it starts
+    /// - to: where it ends
+    /// - is_error: whether it is an error
+    /// - message: what the analyzer says about it
+    class PROBLEM(path: string public, from: Position public, to: Position public, is_error: bool public, message: string public);
+
+    /// What a name is.
+    ///
+    /// - declaration: its declaration
+    /// - documentation: what its documentation comment says, or null
+    class DESCRIPTION(declaration: string public, documentation: string? public);
+
+    /// A name that can be written at a place.
+    ///
+    /// - name: the name
+    /// - declaration: its declaration
+    class NAME(name: string public, declaration: string public);
 
     /// What an analyzer says about a call.
     ///

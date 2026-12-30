@@ -1,7 +1,5 @@
 namespace Editing is
     use default
-    use Ghul.Repl.ANALYSIS_COMPLETION
-    use Ghul.Repl.ANALYSIS_MESSAGES
     use Ghul.Repl.COMPLETION_QUERY
 
     // What is being asked in the last row.
@@ -576,12 +574,12 @@ namespace Editing is
                 let file = _file
                 let pointer = _pointer
 
-                let show = (reply: string?) is
+                let show = (about: DESCRIPTION?) is
                     if
                         !_is_pointing /\ _pointer =~ pointer /\ _file == file /\ !_is_covered /\
                         shown =~ (top = view.top, left = view.left, version = view.text.version)
                     then
-                        let parts = _described(analysis.at(place), reply)
+                        let parts = _described(analysis.at(place), about)
 
                         if parts.count > 0 then
                             _about = parts
@@ -591,7 +589,9 @@ namespace Editing is
                 si
 
                 if Line.is_in_name(view.text[place.line][place.column]) then
-                    analysis.ask(QUERY(ANALYSIS_MESSAGES.hover(analysis.path, place.line + 1, place.column + 1), reply is show(reply); si))
+                    let path = analysis.path
+
+                    analysis.ask((analyzer: Analyzer) => analyzer.describe(path, place, show))
                 else
                     show(null)
                 fi
@@ -761,7 +761,7 @@ namespace Editing is
 
             view.insert(all, if all.length > 2 \/ all.contains('\n') then ChangeKind.OTHER else ChangeKind.TYPING fi)
 
-            _fit_block()
+            _fit_word()
 
             if all.ends_with(".") /\ !all.contains('\n') /\ _can_have_member() then
                 _complete()
@@ -777,7 +777,7 @@ namespace Editing is
                 _new_line()
             else
                 view.insert(text, ChangeKind.TYPING)
-                _fit_block()
+                _fit_word()
 
                 if text =~ "." /\ _can_have_member() then
                     _complete()
@@ -785,55 +785,102 @@ namespace Editing is
             fi
         si
 
-        // Starts a line as far in as this one, or farther if this one starts a block.
+        // Starts a line as far in as this one. The analyzer can then say that it starts somewhere else.
         _new_line() is
             let line = view.text[view.from.line]
             let before = line.substring(0, view.from.column)
             let indentation = Blocks.indentation(before)
-            let step = if COLORING.can_color(_file.path) /\ Blocks.opens(before) then _file.tab else "" fi
 
             if !view.is_selected /\ before.length > 0 /\ indentation =~ line then
                 // Don't leave a line that has only spaces.
                 view.select(Position(view.cursor.line, 0), view.cursor)
             fi
 
-            view.insert("\n{indentation}{step}", ChangeKind.OTHER)
+            view.insert("\n{indentation}", ChangeKind.OTHER)
+            _fit_new_line(view.cursor)
         si
 
-        // Moves a line that only has a word such as `fi` or `else` to where its block starts. If the word then turns out to be the start
-        // of a name, the line moves back.
-        _fit_block() is
+        // Asks where a new line starts. The user can go on typing before the answer comes.
+        _fit_new_line(place: Position) is
+            let file = _file
+            let text = view.text
+            let above = text[place.line - 1]
+            let old = Blocks.indentation(text[place.line])
+
+            _ask_indentation(place, "\n", wanted is
+                let is_same =
+                    _file == file /\ place.line < text.count /\ text[place.line - 1] =~ above /\
+                    Blocks.indentation(text[place.line]) =~ old
+
+                if is_same /\ (view.cursor.line == place.line \/ text[place.line].length > old.length) then
+                    _indent_as(place.line, wanted)
+
+                    // The line after it has the same start if it was begun before the answer came.
+                    if view.cursor.line > place.line /\ Blocks.indentation(text[place.line + 1]) =~ old then
+                        _fit_new_line(Position(place.line + 1, old.length))
+                    fi
+                fi
+            si)
+        si
+
+        // Asks where a line starts that only has a word, such as `fi` or `else`, which can end a block. If the word then turns out to be
+        // the start of a name, the line moves back.
+        _fit_word() is
             let place = view.cursor
             let line = view.text[place.line]
             let word = line.trim()
-
-            if !COLORING.can_color(_file.path) \/ place.column < line.length then
-                return
-            fi
-
             let last = _fitted
 
             _fitted = null
 
-            if let start = Blocks.start_of(view.text, place.line, word) then
-                let old = Blocks.indentation(line)
+            if word.length == 0 \/ place.column < line.length \/ !(word.length == 1 \/ word |> all(c => Line.is_in_name(c))) then
+                return
+            fi
 
-                _indent_as(Blocks.indentation(view.text[start]))
-                _fitted = (version = view.text.version, word = word, indentation = old)
-            elif last? /\ last.version == view.text.version - 1 /\ word.starts_with(last.word) /\ RENAMES.is_name(word) then
-                _indent_as(last.indentation)
+            if last? /\ last.version == view.text.version - 1 /\ word.starts_with(last.word) /\ Renames.is_name(word) then
+                _indent_as(place.line, last.indentation)
+                return
+            fi
+
+            let file = _file
+
+            _ask_indentation(place, "{word[word.length - 1]}", wanted is
+                if _file == file /\ place.line < view.text.count /\ view.text[place.line] =~ line then
+                    _indent_as(place.line, wanted)
+                    _fitted = (version = view.text.version, word = word, indentation = Blocks.indentation(line))
+                fi
+            si)
+        si
+
+        // Asks where a line starts after something was typed in it. The answer isn't used if the line is right as it is.
+        _ask_indentation(place: Position, typed: string, answer: (string) -> void) is
+            if let analysis = _analysis /\ analysis.indents then
+                let path = analysis.path
+
+                analysis.ask_about_text((analyzer: Analyzer) =>
+                    analyzer.indentation_at(path, place, typed, wanted is
+                        if wanted? then
+                            answer(wanted)
+                        fi
+                    si))
             fi
         si
 
-        // Changes how far in the line of the cursor starts, with the cursor at its end.
-        _indent_as(indentation: string) is
-            let place = view.cursor
-            let line = view.text[place.line]
-            let old = Blocks.indentation(line)
+        // Changes how far in a line starts. The cursor stays at its character.
+        _indent_as(line: int, indentation: string) is
+            let old = Blocks.indentation(view.text[line])
+
+            let moved = (at: Position) =>
+                if at.line != line then at
+                elif at.column < old.length then Position(line, min(at.column, indentation.length))
+                else Position(line, at.column - old.length + indentation.length) fi
 
             if !(old =~ indentation) then
-                view.text.replace(Position(place.line, 0), Position(place.line, old.length), indentation, ChangeKind.OTHER)
-                view.move(Position(place.line, view.text[place.line].length), false)
+                let anchor = moved(view.anchor)
+                let cursor = moved(view.cursor)
+
+                view.text.replace(Position(line, 0), Position(line, old.length), indentation, ChangeKind.FITTING)
+                view.select(anchor, cursor)
             fi
         si
 
@@ -1005,7 +1052,7 @@ namespace Editing is
         si
 
         // The message is shown until the next key, even in a call, where the status row otherwise has the parameters.
-        _go_to_problem(analysis: ANALYSIS, problem: Ghul.Repl.ANALYSIS_PROBLEM) is
+        _go_to_problem(analysis: ANALYSIS, problem: PROBLEM) is
             view.jump(analysis.place(problem))
             _message = problem.message
         si
@@ -1013,7 +1060,7 @@ namespace Editing is
         _list_problems() is
             if let analysis = _with_problems() then
                 _list = CHOICES("Problems", [
-                    CHOICE(null, "{p.start_line}: {p.message}", "", () => _go_to_problem(analysis, p))
+                    CHOICE(null, "{p.from.line + 1}: {p.message}", "", () => _go_to_problem(analysis, p))
                     for p in analysis.problems
                 ], false)
             fi
@@ -1234,18 +1281,18 @@ namespace Editing is
                 let start = Position(cursor.line, cursor.column - COMPLETION_QUERY.prefix(line, cursor.column).length)
                 let is_member = start.column > 0 /\ line[start.column - 1] == '.'
                 let file = _file
+                let path = analysis.path
 
-                analysis.ask(QUERY(
-                    ANALYSIS_MESSAGES.complete(analysis.path, start.line + 1, start.column + 1, is_member),
-                    reply is
+                analysis.ask((analyzer: Analyzer) =>
+                    analyzer.names_at(path, start, is_member, names is
                         if _file == file then
-                            _show_names(start, ANALYSIS_MESSAGES.names(reply))
+                            _show_names(start, names)
                         fi
                     si))
             fi
         si
 
-        _show_names(start: Position, names: LIST[ANALYSIS_COMPLETION]) is
+        _show_names(start: Position, names: LIST[NAME]) is
             _message = ""
 
             let seen = SET[string]()
@@ -1256,7 +1303,7 @@ namespace Editing is
                     if a.name.starts_with("_") == b.name.starts_with("_") then string.compare_ordinal(a.name, b.name)
                     elif a.name.starts_with("_") then 1
                     else -1 fi)
-                |> map(n => CHOICE(null, n.name, n.description, () => _insert_name(n.name)))
+                |> map(n => CHOICE(null, n.name, n.declaration, () => _insert_name(n.name)))
                 |> LIST()
 
             _names_start = start
@@ -1325,26 +1372,25 @@ namespace Editing is
         // Asks where the name at the cursor is declared.
         _ask_places(answer: (LIST[(path: string, position: Position)]) -> void) is
             if let analysis = _to_ask() then
-                _ask_here(
-                    analysis,
-                    DECLARATIONS.request(analysis.path, view.cursor.line + 1, view.cursor.column + 1),
-                    reply is answer(DECLARATIONS.places(reply)); si)
+                let path = analysis.path
+                let place = view.cursor
+                let answer_here = _here(answer)
+
+                analysis.ask((analyzer: Analyzer) => analyzer.declarations_of(path, place, answer_here))
             fi
         si
 
-        // Asks something about the place of the cursor. The answer is dropped if the user has gone on by then.
-        _ask_here(analysis: ANALYSIS, request: string, answer: (string) -> void) is
+        // Makes a function that drops the answer to a question if the user has gone on by then.
+        _here[T](answer: (T) -> void) -> (T) -> void is
             let file = _file
             let place = view.cursor
             let version = view.text.version
 
-            analysis.ask(QUERY(
-                request,
-                reply is
-                    if _file == file /\ view.cursor =~ place /\ view.text.version == version /\ !_list? /\ !_question? then
-                        answer(reply)
-                    fi
-                si))
+            return (found: T) is
+                if _file == file /\ view.cursor =~ place /\ view.text.version == version /\ !_list? /\ !_question? then
+                    answer(found)
+                fi
+            si
         si
 
         // Lists where the project uses what the name at the cursor stands for.
@@ -1357,10 +1403,11 @@ namespace Editing is
             fi
 
             if let analysis = _to_ask() then
-                _ask_here(
-                    analysis,
-                    DECLARATIONS.uses_request(analysis.path, view.cursor.line + 1, view.cursor.column + 1),
-                    reply is _show_uses(name, DECLARATIONS.uses(reply)); si)
+                let path = analysis.path
+                let place = view.cursor
+                let answer = _here((uses: LIST[(path: string, position: Position)]) is _show_uses(name, Places.in_order(uses)) si)
+
+                analysis.ask((analyzer: Analyzer) => analyzer.uses_of(path, place, answer))
 
                 _message = "looking for the uses of {name}"
             fi
@@ -1423,23 +1470,21 @@ namespace Editing is
             if let analysis = _to_ask() then
                 let source = view.text.read()
 
-                _ask_here(
-                    analysis,
-                    FORMATTING.request(analysis.path, source),
-                    reply is
-                        let text = FORMATTING.text(reply)
+                let path = analysis.path
+                let answer = _here((text: string?) is
+                    if !text? then
+                        _message = "the compiler can't format this file"
+                    elif text !~ source then
+                        view.load_formatted(text)
+                        _message = "formatted"
+                    elif analysis.problems |> any(p => p.is_error) then
+                        _message = "not formatted: is there a syntax error?"
+                    else
+                        _message = "the file is formatted already"
+                    fi
+                si)
 
-                        if !text? then
-                            _message = "the compiler can't format this file"
-                        elif text !~ source then
-                            view.load_formatted(text)
-                            _message = "formatted"
-                        elif analysis.problems |> any(p => p.severity == 1) then
-                            _message = "not formatted: is there a syntax error?"
-                        else
-                            _message = "the file is formatted already"
-                        fi
-                    si)
+                analysis.ask((analyzer: Analyzer) => analyzer.format(path, source, answer))
 
                 _message = "formatting"
             fi
@@ -1456,7 +1501,22 @@ namespace Editing is
         si
 
         _go_to_match() is
-            if let place = Blocks.match(view.text, view.cursor, COLORING.can_color(_file.path)) then
+            let analysis = _analysis
+
+            if !analysis? \/ !analysis.finds_blocks then
+                _go_to_end(Blocks.match(view.text, view.cursor))
+                return
+            fi
+
+            let path = analysis.path
+            let place = view.cursor
+            let answer = _here((words: LIST[(from: Position, to: Position)]) is _go_to_end(Blocks.other_end(words, place)) si)
+
+            analysis.ask_about_text((analyzer: Analyzer) => analyzer.block_at(path, place, answer))
+        si
+
+        _go_to_end(place: Position?) is
+            if place? then
                 view.jump(place)
             else
                 _message = "there isn't a bracket or a block here that has another end"
@@ -1578,12 +1638,12 @@ namespace Editing is
                 let file = _file
                 let place = view.cursor
                 let version = view.text.version
+                let path = analysis.path
 
-                analysis.ask(QUERY(
-                    ANALYSIS_MESSAGES.hover(analysis.path, place.line + 1, place.column + 1),
-                    reply is
+                analysis.ask((analyzer: Analyzer) =>
+                    analyzer.describe(path, place, about is
                         if _file == file /\ view.cursor =~ place /\ view.text.version == version then
-                            _show_about(analysis, reply)
+                            _show_about(analysis, about)
                         fi
                     si))
             fi
@@ -1598,16 +1658,16 @@ namespace Editing is
             _about_place = null
         si
 
-        // What a problem and a reply say about a name.
-        _described(problem: Ghul.Repl.ANALYSIS_PROBLEM?, reply: string?) -> LIST[string] is
+        // What a problem and the analyzer say about a name.
+        _described(problem: PROBLEM?, about: DESCRIPTION?) -> LIST[string] is
             let parts = LIST[string]()
 
             if problem? then
                 parts.add(problem.message)
             fi
 
-            if let r = reply, about = ANALYSIS_MESSAGES.described(r) then
-                parts.add(about.signature)
+            if about? then
+                parts.add(about.declaration)
 
                 if let text = about.documentation /\ text.trim().length > 0 then
                     parts.add(text.trim())
@@ -1617,8 +1677,8 @@ namespace Editing is
             return parts
         si
 
-        _show_about(analysis: ANALYSIS, reply: string) is
-            let parts = _described(analysis.at(view.cursor.line), reply)
+        _show_about(analysis: ANALYSIS, about: DESCRIPTION?) is
+            let parts = _described(analysis.at(view.cursor.line), about)
 
             if parts.count > 0 then
                 _message = ""
@@ -1644,12 +1704,12 @@ namespace Editing is
             let path = analysis.path
             let place = view.cursor
 
-            analysis.ask(QUERY((analyzer: Analyzer) =>
+            analysis.ask((analyzer: Analyzer) =>
                 analyzer.call_at(path, place, call is
                     if _file == file then
                         _call = call
                     fi
-                si)))
+                si))
         si
 
         // A key while a list is open.
@@ -2015,7 +2075,7 @@ namespace Editing is
 
             let name = line.substring(start, end - start)
 
-            return (name = if RENAMES.is_name(name) then name else "" fi, start = start)
+            return (name = if Renames.is_name(name) then name else "" fi, start = start)
         si
 
         // Asks for a new name for what is at the cursor, if it is declared in the project.
@@ -2044,7 +2104,7 @@ namespace Editing is
         _rename_to(new_name: string) is
             if new_name =~ _renamed then
                 return
-            elif !RENAMES.is_name(new_name) then
+            elif !Renames.is_name(new_name) then
                 _message = "\"{new_name}\" can't be a name"
                 return
             fi
@@ -2052,14 +2112,16 @@ namespace Editing is
             if let analysis = _to_ask() then
                 let versions = _versions()
 
-                analysis.ask(QUERY(
-                    RENAMES.request(analysis.path, _renamed_at.line + 1, _renamed_at.column + 1, new_name),
-                    reply is
+                let path = analysis.path
+                let place = _renamed_at
+
+                analysis.ask((analyzer: Analyzer) =>
+                    analyzer.rename(path, place, new_name, parts is
                         if _question? \/ _list? \/ !(_versions() =~ versions) then
                             _message = "not renamed, because you went on editing"
                         else
                             try
-                                _replace_in_files(RENAMES.replacements(reply))
+                                _replace_in_files(Renames.by_file(parts))
                             catch e: DocumentException
                                 _message = "not renamed: {e.message}"
                             yrt

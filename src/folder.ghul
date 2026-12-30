@@ -1,6 +1,5 @@
 namespace Editing is
     use default
-    use Ghul.Repl.ANALYSIS_MESSAGES
 
     /// Finds the files that can be parts of the same program as a file, when nothing says which those are.
     class FOLDER is
@@ -76,9 +75,9 @@ namespace Editing is
         name_in_library(path: string) -> string static is
             if let folder = project_of(path) then
                 try
-                    let manifest = ANALYSIS_MESSAGES.parse(_strict(IO.File.read_all_text(IO.Path.combine(folder, MANIFEST))))
+                    let manifest = Json.parse(_strict(IO.File.read_all_text(IO.Path.combine(folder, MANIFEST))))
 
-                    if let m = manifest, name = ANALYSIS_MESSAGES.text(m, "name") then
+                    if let member = Json.get(manifest, "name"), name = Json.as_string(member) then
                         return "{name}: {name_in(folder, path)}"
                     fi
                 catch e: Ghul.Exception
