@@ -72,7 +72,7 @@ selected, it unindents the line of the cursor.
 
 When you press Enter, the new line starts as far in as the one before it. In a `.ghul` file it starts one step farther in after a
 line that starts a block, such as one that ends with `is`, `then` or `=>`. When you type `si`, `fi`, `else` or another word that ends
-the block, the editor moves that line back. The compiler tells the editor where the line starts, so this needs compiler 98.4.0 or
+the block, the editor moves that line back. The compiler tells the editor where the line starts, so this needs compiler 98.5.0 or
 later.
 
 ## the mouse

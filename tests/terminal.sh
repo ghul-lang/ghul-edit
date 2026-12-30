@@ -55,7 +55,7 @@ printf 'use default\nbad_name\n' > "$work/file.ghul"
 {
     for i in $(seq 300); do if grep -q "1 problem" "$work/screen"; then break; fi; sleep 0.2; done
     printf '\033[1;5F'; sleep 0.5
-    for keys in 'f(x: int) is' '\r' 'if x > 0 then' '\r' 'write_line(' '\r' 'x' '\r' ')' '\r' 'else' '\r' 'size()' '\r' 'fi' '\r' 'si' '\r' '\023' '\021'; do printf "$keys"; sleep 0.5; done
+    for keys in 'f(x: int) is' '\r' 'if x > 0 then' '\r' 'write_line(' '\r' 'x' '\r' ')' '\r' 'else' '\r' 'size()' '\r' 'fi' '\r' 'si' '\r' 'for i in 1::3 do' '\r' 'f(i)' '\r' 'od' '\r' '\023' '\021'; do printf "$keys"; sleep 0.5; done
 } | script -qfec "stty rows 20 cols 90; '$edit' '$work/file.ghul'" "$work/screen" > /dev/null
 
 cat > "$work/expected" <<'END'
@@ -68,8 +68,11 @@ f(x: int) is
         size()
     fi
 si
+for i in 1::3 do
+    f(i)
+od
 END
-sed -n '3,11p' "$work/file.ghul" | diff "$work/expected" - || fail "the lines don't start where the compiler says"
+sed -n '3,14p' "$work/file.ghul" | diff "$work/expected" - || fail "the lines don't start where the compiler says"
 rm "$work/expected"
 
 # The compiler finds a declaration in another file of the project, and Ctrl-B goes back to change the first file.
