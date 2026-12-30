@@ -881,6 +881,7 @@ namespace Editing is
 
                 view.text.replace(Position(line, 0), Position(line, old.length), indentation, ChangeKind.FITTING)
                 view.select(anchor, cursor)
+                _names_start = moved(_names_start)
             fi
         si
 
@@ -1283,16 +1284,19 @@ namespace Editing is
                 let file = _file
                 let path = analysis.path
 
+                _names_start = start
+
+                // The line can move while this waits for its turn.
                 analysis.ask((analyzer: Analyzer) =>
-                    analyzer.names_at(path, start, is_member, names is
+                    analyzer.names_at(path, _names_start, is_member, names is
                         if _file == file then
-                            _show_names(start, names)
+                            _show_names(names)
                         fi
                     si))
             fi
         si
 
-        _show_names(start: Position, names: LIST[NAME]) is
+        _show_names(names: LIST[NAME]) is
             _message = ""
 
             let seen = SET[string]()
@@ -1306,7 +1310,6 @@ namespace Editing is
                 |> map(n => CHOICE(null, n.name, n.declaration, () => _insert_name(n.name)))
                 |> LIST()
 
-            _names_start = start
             _names = CHOICES("", choices, true)
 
             if !_filter_names() then
@@ -1702,14 +1705,21 @@ namespace Editing is
 
             let file = _file
             let path = analysis.path
-            let place = view.cursor
+            let here = view
 
-            analysis.ask((analyzer: Analyzer) =>
-                analyzer.call_at(path, place, call is
+            analysis.ask((analyzer: Analyzer) is
+                // The line can have moved since.
+                if _file == file then
+                    _call_version = here.text.version
+                    _call_place = here.cursor
+                fi
+
+                analyzer.call_at(path, here.cursor, call is
                     if _file == file then
                         _call = call
                     fi
-                si))
+                si)
+            si)
         si
 
         // A key while a list is open.

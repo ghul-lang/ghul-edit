@@ -1,5 +1,5 @@
 use default
-use Ghul.Repl.ANALYSIS_MESSAGES
+use Analysis.Protocol
 
 // An analyzer that reports each `bad` in the text as an error, and each `odd` as a warning. Every place can be completed with the
 // same names. A place after an open bracket is in the second argument of the same function.
@@ -7,7 +7,7 @@ class CHECKER: Editing.AnalyzerConnection is
     requests: LIST[string]
 
     // The requests that aren't about a call.
-    others_than_calls: LIST[string] => requests |> filter(r => (ANALYSIS_MESSAGES.kind_of(r) ?? "") !~ "signature") |> LIST()
+    others_than_calls: LIST[string] => requests |> filter(r => !isa Request.SIGNATURE(request_in(r))) |> LIST()
 
     _replies: LIST[string]
 
@@ -51,6 +51,16 @@ class CHECKER: Editing.AnalyzerConnection is
     // Whether it answers a question about a call with an error.
     call_fails: bool public
 
+    // Whether it says that it finds blocks and indents lines.
+    reads_text: bool public
+
+    // The words of the only block.
+    block: LIST[TEXT_RANGE] public
+
+    // How many times `take` leaves out the answers about indentation.
+    late: int public
+    _late_replies: LIST[string]
+
     init() is
         requests = LIST[string]()
         _replies = LIST[string]()
@@ -60,12 +70,18 @@ class CHECKER: Editing.AnalyzerConnection is
         declared = LIST[(path: string, line: int, column: int)]()
         uses = LIST[(path: string, line: int, column: int)]()
         closed = LIST[string]()
+        block = LIST[TEXT_RANGE]()
+        _late_replies = LIST[string]()
     si
 
     close(path: string) is closed.add(path); si
 
     start() is
         starts = starts + 1
+
+        if reads_text then
+            _reply(Response.LISTEN(["blocks", "format-on-type"] |> LIST(), "1.0.0"))
+        fi
     si
 
     send(request: string) is
@@ -77,111 +93,111 @@ class CHECKER: Editing.AnalyzerConnection is
             return
         fi
 
-        case ANALYSIS_MESSAGES.kind_of(request)
-        when "complete" then
-            _replies.add(
-                "{{\"kind\":\"completion\",\"items\":[{{\"name\":\"_own\",\"description\":\"_own: int\"}},{{\"name\":\"=~\",\"description\":\"=~(int)\"}},{{\"name\":\"count\",\"description\":\"count: int\"}},"
-                "{{\"name\":\"add\",\"description\":\"add(int)\"}},{{\"name\":\"add\",\"description\":\"add(string)\"}},"
-                "{{\"name\":\"contains\",\"description\":\"contains(int)\"}}]}}")
-            return
-        when "compile" then
-            _replies.add(
-                "{{\"kind\":\"diagnostics\",\"diagnostics\":[{{\"path\":\"{_path}\",\"start_line\":1,\"start_column\":1,\"end_line\":1,"
-                "\"end_column\":2,\"severity\":1,\"message\":\"found later\"}}],\"checked_paths\":[\"{_path}\"],\"compile_needed\":false}}")
-            return
-        when "definition" then
-            let places = declared
-                |> map(p => "{{\"file\":\"{p.path}\",\"start_line\":{p.line},\"start_column\":{p.column},\"end_line\":{p.line},\"end_column\":{p.column + 1}}}")
+        case request_in(request)
+        when _: Request.COMPLETE then
+            let names = ["_own: int", "=~(int)", "count: int", "add(int)", "add(string)", "contains(int)"]
 
-            _replies.add("{{\"kind\":\"definition\",\"locations\":[{places |> join(",")}]}}")
-            return
-        when "references" then
-            let places = uses
-                |> map(p => "{{\"file\":\"{p.path}\",\"start_line\":{p.line},\"start_column\":{p.column},\"end_line\":{p.line},\"end_column\":{p.column + 1}}}")
-
-            _replies.add("{{\"kind\":\"references\",\"locations\":[{places |> join(",")}]}}")
-            return
-        when "format" then
-            let result = Json.object()
-
-            Json.set(result, "kind", Json.of("format"))
-            Json.set(result, "text", Json.of(formatted ?? Json.as_string(Json.get(Json.parse(request), "source")!)!))
-            _replies.add(Json.write(result))
-            return
-        when "rename" then
-            let new_name = Json.as_string(Json.get(Json.parse(request), "new_name")!)!
-            let edits = uses
-                |> map(u => "{{\"file\":\"{u.path}\",\"start_line\":{u.line},\"start_column\":{u.column},\"end_line\":{u.line},\"end_column\":{u.column + name_length - 1},\"new_name\":\"{new_name}\"}}")
-
-            _replies.add("{{\"kind\":\"rename\",\"edits\":[{edits |> join(",")}]}}")
-            return
-        when "hover" then
-            _replies.add("{{\"kind\":\"hover\",\"signature\":\"{described}\",\"doc\":\"What it does.\"}}")
-            return
-        when "signature" then
-            let value = ANALYSIS_MESSAGES.parse(request)!
-            let line = ANALYSIS_MESSAGES.number(value, "line")
-            let column = ANALYSIS_MESSAGES.number(value, "column")
-            // It hasn't been sent the text of a library's file.
-            let path = ANALYSIS_MESSAGES.text(value, "path")!
-            let lines = (if _sources.contains_key(path) then _sources[path] else "" fi).split('\n')
-            let before = if line <= lines.count then "{lines |> take(line - 1) |> join("\n")}{lines[line - 1].substring(0, column - 1)}" else "" fi
-            let is_in_call = (before |> count(c => c == '(')) > (before |> count(c => c == ')'))
-
-            let signatures =
-                if is_in_call then
-                    "{{\"label\":\"f(a: int, b: int)\",\"parameters\":[\"a: int\",\"b: int\"]}},{{\"label\":\"f()\",\"parameters\":[]}}"
-                else
-                    ""
-                fi
-
-            _replies.add(
-                if call_fails then
-                    "{{\"kind\":\"error\",\"message\":\"failed\"}}"
-                else
-                    "{{\"kind\":\"signature\",\"best_signature_index\":0,\"current_parameter_index\":1,\"signatures\":[{signatures}]}}"
-                fi)
-            return
+            _reply(Response.COMPLETION(names |> map(n => COMPLETION_ITEM(n.substring(0, max(n.index_of(':'), n.index_of('('))), 3, n, null, "", null, false)) |> LIST()))
+        when _: Request.COMPILE then
+            _reply(Response.DIAGNOSTICS([DIAGNOSTIC(_path, 1, 1, 1, 2, 1, "found later")] |> LIST(), [_path] |> LIST(), "full", 1.0, false, null))
+        when _: Request.DEFINITION then _reply(Response.DEFINITION(_locations(declared)))
+        when _: Request.REFERENCES then _reply(Response.REFERENCES(_locations(uses)))
+        when f: Request.FORMAT then _reply(Response.FORMAT(formatted ?? f.source))
+        when n: Request.RENAME then
+            _reply(Response.RENAME(uses |> map(u => RENAME_EDIT(u.path, u.line, u.column, u.line, u.column + name_length - 1, n.new_name)) |> LIST()))
+        when _: Request.HOVER then _reply(Response.HOVER(described, null, described, "What it does.", false, null, false))
+        when c: Request.SIGNATURE then _reply(_signature(c))
+        when _: Request.BLOCKS then _reply(Response.BLOCKS(block))
+        when t: Request.FORMAT_ON_TYPE then _late_replies.add(_line_of(Response.FORMAT_ON_TYPE(_indentation(t))))
+        when e: Request.EDIT then _reply(_checked(e))
         else
         esac
+    si
 
-        let files = Json.as_array(Json.get(Json.parse(request), "files")!)!
-        let file = files[files.count - 1]
+    _reply(response: Response) is _replies.add(_line_of(response)); si
 
-        if files.count > 1 then
-            _has_other = Json.as_string(Json.get(files[0], "source")!) !~ ""
+    _line_of(response: Response) -> string => Json.write(Json.to_json(response))
+
+    _locations(places: LIST[(path: string, line: int, column: int)]) -> LIST[LOCATION_DTO] =>
+        places |> map(p => LOCATION_DTO(p.path, p.line, p.column, p.line, p.column + 1)) |> LIST()
+
+    // It hasn't been sent the text of a library's file.
+    _lines(path: string) -> string[] => (if _sources.contains_key(path) then _sources[path] else "" fi).split('\n')
+
+    _signature(request: Request.SIGNATURE) -> Response is
+        if call_fails then
+            return Response.ERROR("failed", "failed", "")
         fi
 
-        let path = Json.as_string(Json.get(file, "path")!)!
-        _path = path
+        let line = request.line
+        let lines = _lines(request.path)
+        let before = if line <= lines.count then "{lines |> take(line - 1) |> join("\n")}{lines[line - 1].substring(0, request.column - 1)}" else "" fi
+        let signatures = LIST[SIGNATURE_DTO]()
+
+        if (before |> count(c => c == '(')) > (before |> count(c => c == ')')) then
+            signatures.add(SIGNATURE_DTO("f(a: int, b: int)", ["a: int", "b: int"] |> LIST(), LIST[bool]()))
+            signatures.add(SIGNATURE_DTO("f()", LIST[string](), LIST[bool]()))
+        fi
+
+        return Response.SIGNATURE(0, 1, signatures)
+    si
+
+    // A line starts farther in than the one above if that ends with `is`, and `si` is at the start of its line.
+    _indentation(request: Request.FORMAT_ON_TYPE) -> LIST[FIX_EDIT] is
+        let line = _lines(request.path)[request.line - 1]
+        let old = line.length - line.trim_start().length
+
+        let wanted =
+            if line.trim() =~ "si" then
+                ""
+            elif request.typed =~ "\n" then
+                let above = _lines(request.path) |> take(request.line - 1) |> filter(l => l.trim().length > 0) |> LIST()
+                let last = if above.count > 0 then above[above.count - 1] else "" fi
+
+                repeat(' ', last.length - last.trim_start().length + if last.ends_with(" is") then 4 else 0 fi) |> string()
+            else
+                return LIST[FIX_EDIT]()
+            fi
+
+        return if wanted.length == old then LIST[FIX_EDIT]() else [FIX_EDIT(request.line, 1, request.line, old + 1, null, wanted)] |> LIST() fi
+    si
+
+    _checked(request: Request.EDIT) -> Response is
+        let files = request.files
+
+        if files.count > 1 then
+            _has_other = files[0].source !~ ""
+        fi
+
+        _path = files[files.count - 1].path
 
         for f in files do
-            _sources[Json.as_string(Json.get(f, "path")!)!] = Json.as_string(Json.get(f, "source")!)!
+            _sources[f.path] = f.source
         od
 
-        let paths = [Json.as_string(Json.get(f, "path")!)! for f in files]
-
         let found = [
-            "{{\"path\":\"{Json.as_string(Json.get(f, "path")!)!}\",\"start_line\":{i + 1},\"start_column\":{line.index_of(word) + 1},\"end_line\":{i + 1},"
-            "\"end_column\":{line.index_of(word) + 4},\"severity\":{if word =~ "bad" then 1 else 2 fi},\"message\":\"this is {word}\"}}"
+            DIAGNOSTIC(f.path, i + 1, line.index_of(word) + 1, i + 1, line.index_of(word) + 4, if word =~ "bad" then 1 else 2 fi, "this is {word}")
             for f in files
-            for (i, line) in Json.as_string(Json.get(f, "source")!)!.split('\n') |> index()
+            for (i, line) in f.source.split('\n') |> index()
             for word in ["bad", "odd"]
             if line.contains(word)
         ]
 
-        let more = [
-            "{{\"path\":\"{path}\",\"start_line\":1,\"start_column\":1,\"end_line\":1,\"end_column\":2,\"severity\":1,\"message\":\"with the other\"}}"
-            for _ in 0..more_errors
-            if _has_other
-        ]
+        let more = [DIAGNOSTIC(_path, 1, 1, 1, 2, 1, "with the other") for _ in 0..more_errors if _has_other]
 
-        _replies.add("{{\"kind\":\"diagnostics\",\"diagnostics\":[{found ++ more |> join(",")}],\"checked_paths\":[{paths |> map(p => "\"{p}\"") |> join(",")}],\"compile_needed\":{is_quick}}}")
+        return Response.DIAGNOSTICS(found ++ more |> LIST(), files |> map(f => f.path) |> LIST(), "partial", 1.0, is_quick, null)
     si
 
     take() -> string? is
         if reply_wait > 0 then
             Concurrency.sleep(reply_wait).wait()
+        fi
+
+        if late > 0 then
+            late = late - 1
+        else
+            _replies.add_range(_late_replies)
+            _late_replies.clear()
         fi
 
         if _replies.count == 0 then
@@ -195,6 +211,8 @@ class CHECKER: Editing.AnalyzerConnection is
         return result
     si
 si
+
+request_in(line: string) -> Request => cast Request(Json.from_json(Json.parse(line), typeof Request))
 
 checked(content: string, checker: CHECKER, parts: LIST[IO.Input?][]) -> SESSION is
     let session = SESSION(content, all(([pause()] ++ parts) |> list()), ".ghul", checker)
@@ -495,11 +513,11 @@ what_a_quick_check_leaves_out_is_asked_for_after_a_pause() is
     checker.reply_wait = 20
 
     let session = checked("a", checker, [typed("bc"), repeat[IO.Input?](null, 60) |> LIST()])
-    let kinds = checker.requests |> map(r => ANALYSIS_MESSAGES.kind_of(r) ?? "") |> filter(k => k !~ "signature") |> LIST()
+    let requests = checker.others_than_calls |> map(r => request_in(r)) |> LIST()
 
     // Once, after the last edit.
     assert session.status.contains("found later") /\ session.status.contains("1 problem")
-    assert kinds |> count(k => k =~ "compile") == 1 /\ kinds[kinds.count - 1] =~ "compile"
+    assert requests |> count(r => isa Request.COMPILE(r)) == 1 /\ isa Request.COMPILE(requests[requests.count - 1])
 si
 
 format_file: LIST[IO.Input?] => all([pressed([control('k'), key_for('i')]), pause()])
@@ -526,4 +544,80 @@ si
 the_status_says_why_a_file_is_not_formatted() is
     assert checked("good", CHECKER(), [format_file]).status.contains("formatted already")
     assert checked("bad", CHECKER(), [format_file]).status.contains("syntax error")
+si
+
+// The text after typing at the end of a file that the compiler indents, without waiting for its answers `late` times.
+indented(before: string, keys: LIST[IO.Input?][], late: int) -> string is
+    let checker = CHECKER()
+
+    checker.reads_text = true
+    checker.late = late
+
+    return SESSION(before, all([pause(), pressed([control(IO.KeyCode.END)])] ++ keys ++ [pause(), pause(), pause(), pressed([control('s')])] |> list()), ".ghul", checker).saved()
+si
+
+@test()
+a_new_line_starts_where_the_compiler_says() is
+    assert indented("f() is", [typed("\nx")], 0) =~ "f() is\n    x"
+    assert indented("  x", [typed("\ny")], 0) =~ "  x\n  y"
+
+    // An empty line doesn't keep its spaces.
+    assert indented("f() is", [typed("\n\nx")], 0) =~ "f() is\n\n    x"
+
+    // An older compiler doesn't know.
+    assert SESSION("f() is", all([pause(), pressed([control(IO.KeyCode.END)]), typed("\nx"), pressed([control('s')])]), ".ghul", CHECKER()).saved() =~ "f() is\nx"
+si
+
+@test()
+an_answer_about_a_new_line_can_come_while_the_user_types() is
+    for late in 0::20 do
+        let written = indented("f() is", [typed("\nx\ny")], late)
+
+        assert written =~ "f() is\n    x\n    y" else "{late}: {written}"
+    od
+si
+
+@test()
+a_word_that_ends_a_block_moves_and_a_longer_name_moves_back() is
+    assert indented("f() is\n    x", [typed("\nsi")], 0) =~ "f() is\n    x\nsi"
+    assert indented("f() is\n    x", [typed("\nsize")], 0) =~ "f() is\n    x\n    size"
+    assert indented("f() is\n    x", [typed("\na si")], 0) =~ "f() is\n    x\n    a si"
+si
+
+@test()
+names_are_shown_in_a_line_that_moves_meanwhile() is
+    for late in 0::20 do
+        let written = indented("f() is", [typed("\nx."), pause(), pause(), pause(), pause(), pause(), pause(), pause(), pause(), pause(), pause(), pressed([plain(IO.KeyCode.TAB)])], late)
+
+        assert written =~ "f() is\n    x.add" else "{late}: {written}"
+    od
+si
+
+@test()
+indentation_is_undone_with_what_was_typed() is
+    let undo = pressed([control('z')])
+    let redo = pressed([control('y')])
+
+    assert indented("f() is", [typed("\n"), pause(), undo], 0) =~ "f() is"
+    assert indented("f() is", [typed("\n"), pause(), undo, redo], 0) =~ "f() is\n    "
+si
+
+@test()
+the_other_end_of_a_block_is_the_compilers() is
+    let content = "if a then\n    b\nfi"
+
+    let ends_at = (keys: IO.Key[]) -> string is
+        let checker = CHECKER()
+
+        checker.reads_text = true
+        checker.block = [TEXT_RANGE(1, 1, 1, 3), TEXT_RANGE(1, 6, 1, 10), TEXT_RANGE(3, 1, 3, 3)] |> LIST()
+
+        return checked(content, checker, [pressed(keys), pressed([control(']')]), pause()]).status
+    si
+
+    let right = plain(IO.KeyCode.RIGHT)
+
+    assert ends_at([]).ends_with("3:1") /\ ends_at([right, right]).ends_with("3:1")
+    assert ends_at([plain(IO.KeyCode.END)]).ends_with("3:1") /\ ends_at([control(IO.KeyCode.END)]).ends_with("1:1")
+    assert ends_at([plain(IO.KeyCode.DOWN)]).contains("there isn't a bracket or a block")
 si
