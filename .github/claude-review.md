@@ -36,3 +36,7 @@ terminal. `src/terminal/` draws the screen. `src/` also has what each key does.
 
 Major means a consumer's existing program stops compiling. Minor means
 additions. Patch is a fix that a correct program can't tell apart.
+
+Before 1.0.0, the interface isn't stable yet, so a change that stops a consumer's
+program from compiling raises the minor version, and the PR description says
+what consumers have to change.

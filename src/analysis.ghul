@@ -3,44 +3,17 @@ namespace Editing is
     use Ghul.Repl.ANALYSIS_MESSAGES
     use Ghul.Repl.ANALYSIS_PROBLEM
 
-    /// The compiler's analyzer, which reads requests and writes replies. Each is a line that `ANALYSIS_MESSAGES` makes or reads.
-    trait Analyzer open is
-        /// Starts it. The editor calls this once, when the first file that can be checked is open.
-        start() is si
-
-        /// Whether it can take a request yet. Until then, `take` gives it time to start.
-        is_ready: bool
-
-        /// Sends a request, without waiting for it to arrive. If the reply to an edit says that it isn't complete, the editor asks for
-        /// `compile` when the user stops typing.
-        send(request: string)
-
-        /// The next reply that has come, or null if there isn't one yet. If the analyzer can't answer now but can later, the reply
-        /// has the kind "unavailable", and a "message" that says why. The editor shows that beside the problems that it has, and sends
-        /// the text again after a second.
-        take() -> string?
-
-        /// Says that the editor has closed a file, after it has sent the text that the file has on the disk. An analyzer that reads
-        /// files itself can then read this one again.
-        ///
-        /// - path: the file's whole path
-        close(path: string) is si
-
-        /// Why there won't be any more replies, or null if there can be.
-        failure: string?
-
-        /// The other files of the same program, which the analyzer is given once. The editor leaves out those that it has open.
-        others: (path: string, source: string)[]
-
-        /// Whether `others` can also be programs of their own. They are then left out if the file has fewer errors without them.
-        is_guess: bool => false
-    si
-
     /// A question about a place in the text.
     ///
-    /// - request: what to send
-    /// - answer: gets the reply
-    class QUERY(request: string public, answer: (string) -> void public);
+    /// - ask: asks the analyzer, which has the newest text then
+    /// - answer: gets the reply, if the question was a request that this sent
+    class QUERY(ask: (Analyzer) -> void public, answer: (string) -> void public) is
+        /// Makes one that sends a request.
+        init(request: string, answer: (string) -> void) is self.init((analyzer: Analyzer) => analyzer.send(request), answer); si
+
+        /// Makes one for a method of the analyzer that has a function for the answer.
+        init(ask: (Analyzer) -> void) is self.init(ask, (reply: string) is si); si
+    si
 
     /// A file that the analyzer checks.
     ///
@@ -276,11 +249,11 @@ namespace Editing is
                 _send(others, files)
                 _sent_closed |> each(c => _analyzer.close(c.path))
                 _unavailable_time = null
-            elif let query = _next then
-                _analyzer.send(query.request)
+            elif let query = _next /\ !_unavailable_time? then
                 _asked = query
                 _next = null
                 _is_asked = true
+                query.ask(_analyzer)
             elif _is_incomplete /\ !_unavailable_time? /\ _checked_time.elapsed_milliseconds >= COMPILE_WAIT then
                 _analyzer.send(ANALYSIS_MESSAGES.compile())
                 _is_compiling = true

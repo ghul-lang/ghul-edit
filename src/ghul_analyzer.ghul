@@ -1,0 +1,93 @@
+namespace Editing is
+    use default
+    use Ghul.Repl.ANALYSIS_MESSAGES
+
+    /// A connection to the ghūl compiler's analyzer, which reads requests and writes replies. Each is a line that `ANALYSIS_MESSAGES`
+    /// makes or reads.
+    trait AnalyzerConnection open is
+        /// Starts the analyzer. The editor calls this once, when the first file that can be checked is open.
+        start() is si
+
+        /// Whether it can take a request yet. Until then, `take` gives it time to start.
+        is_ready: bool
+
+        /// Sends a request, without waiting for it to arrive. If the reply to an edit says that it isn't complete, the editor asks for
+        /// `compile` when the user stops typing.
+        send(request: string)
+
+        /// The next reply that has come, or null if there isn't one yet. If the analyzer can't answer now but can later, the reply
+        /// has the kind "unavailable", and a "message" that says why. The editor shows that beside the problems that it has, and sends
+        /// the text again after a second.
+        take() -> string?
+
+        /// Says that the editor has closed a file, after it has sent the text that the file has on the disk. An analyzer that reads
+        /// files itself can then read this one again.
+        ///
+        /// - path: the file's whole path
+        close(path: string) is si
+
+        /// Why there won't be any more replies, or null if there can be.
+        failure: string?
+
+        /// The other files of the same program, which the analyzer is given once. The editor leaves out those that it has open.
+        others: (path: string, source: string)[]
+
+        /// Whether `others` can also be programs of their own. They are then left out if the file has fewer errors without them.
+        is_guess: bool => false
+    si
+
+    /// Asks the ghūl compiler's analyzer.
+    ///
+    /// - connection: where the requests go
+    class GHUL_ANALYZER(connection: AnalyzerConnection): Analyzer is
+        _connection
+
+        // Gets the reply about a call, if one is due.
+        _for_call: ((CALL_DESCRIPTION?) -> void)?
+
+        is_ready: bool => _connection.is_ready
+        failure: string? => _connection.failure
+        others: (path: string, source: string)[] => _connection.others
+        is_guess: bool => _connection.is_guess
+
+        start() is _connection.start(); si
+
+        close(path: string) is _connection.close(path); si
+
+        send(request: string) is _connection.send(request); si
+
+        call_at(path: string, place: Position, answer: (CALL_DESCRIPTION?) -> void) is
+            _for_call = answer
+            _connection.send(ANALYSIS_MESSAGES.call(path, place.line + 1, place.column + 1))
+        si
+
+        take() -> string? is
+            let reply = _connection.take()
+
+            if let r = reply, answer = _for_call then
+                case ANALYSIS_MESSAGES.kind_of(r) ?? ""
+                when "signature", "error", "unavailable" then
+                    _for_call = null
+                    answer(_call_in(r))
+                else
+                esac
+            fi
+
+            return reply
+        si
+
+        _call_in(reply: string) -> CALL_DESCRIPTION? is
+            let call = ANALYSIS_MESSAGES.called(reply)
+
+            if !call? then
+                return null
+            fi
+
+            let label = call.signatures[call.best]
+            let parameter = if call.current >= 0 /\ call.current < call.parameters.count then call.parameters[call.current] else "" fi
+            let start = if parameter.length > 0 then label.index_of(parameter, max(0, label.index_of('('))) else -1 fi
+
+            return CALL_DESCRIPTION(label, max(start, 0), if start < 0 then 0 else start + parameter.length fi, call.signatures.count - 1)
+        si
+    si
+si

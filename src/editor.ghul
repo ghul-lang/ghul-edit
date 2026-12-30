@@ -129,7 +129,7 @@ namespace Editing is
         _is_pointing: bool
 
         // The call that the cursor is in, and the cursor and the text when it was asked about.
-        _call: (text: string, from: int, to: int)?
+        _call: CALL_DESCRIPTION?
         _call_place: Position
         _call_version: int
 
@@ -1629,7 +1629,7 @@ namespace Editing is
             fi
         si
 
-        // Asks about the call that the cursor is in, if that can be another one than was asked about last.
+        // Asks which call the cursor is in, if the text or the cursor has changed since the last time.
         _ask_call() is
             let analysis = _analysis
 
@@ -1641,20 +1641,15 @@ namespace Editing is
             _call_place = view.cursor
 
             let file = _file
-            let name = Call.name_at(view.text, view.cursor)
+            let path = analysis.path
+            let place = view.cursor
 
-            if !name? then
-                _call = null
-                return
-            fi
-
-            analysis.ask(QUERY(
-                ANALYSIS_MESSAGES.call(analysis.path, view.cursor.line + 1, view.cursor.column + 1),
-                reply is
+            analysis.ask(QUERY((analyzer: Analyzer) =>
+                analyzer.call_at(path, place, call is
                     if _file == file then
-                        _call = if let call = ANALYSIS_MESSAGES.called(reply) then Call.shown(call, name) else null fi
+                        _call = call
                     fi
-                si))
+                si)))
         si
 
         // A key while a list is open.
@@ -2242,12 +2237,13 @@ namespace Editing is
                 let column = Line.column_of(view.text[cursor.line], cursor.column)
                 let summary = _summary(cursor.line, column)
                 let call = if _message.length == 0 then _call else null fi
+                let declaration = if call? then "{call.declaration}{if call.other_count > 0 then "  (and {call.other_count} more)" else "" fi}" else "" fi
                 let message = if _message.length > 0 then _message else _analysis?.unavailable ?? _problem_at(cursor.line) fi
 
                 let name =
                     if _file.library_name? then
                         let mark = " [read-only]"
-                        let shown = if call? then call.text.length else message.length fi
+                        let shown = if call? then declaration.length else message.length fi
 
                         // The path of a library's file can be long, so it only gets what the rest of the row leaves.
                         let room = columns - mark.length - shown - summary.length - 4
@@ -2260,7 +2256,7 @@ namespace Editing is
                 if call? then
                     let start = name.length + 2
 
-                    result.add(Drawing.status("{name}  {call.text}", summary, columns, start + call.from, start + call.to))
+                    result.add(Drawing.status("{name}  {declaration}", summary, columns, start + call.from, start + call.to))
                 else
                     result.add(Drawing.status(if message.length > 0 then "{name}  {message}" else name fi, summary, columns))
                 fi

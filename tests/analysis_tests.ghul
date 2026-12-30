@@ -2,9 +2,13 @@ use default
 use Ghul.Repl.ANALYSIS_MESSAGES
 
 // An analyzer that reports each `bad` in the text as an error, and each `odd` as a warning. Every place can be completed with the
-// same names, and is in the second argument of the same function.
-class CHECKER: Editing.Analyzer is
+// same names. A place after an open bracket is in the second argument of the same function.
+class CHECKER: Editing.AnalyzerConnection is
     requests: LIST[string]
+
+    // The requests that aren't about a call.
+    others_than_calls: LIST[string] => requests |> filter(r => (ANALYSIS_MESSAGES.kind_of(r) ?? "") !~ "signature") |> LIST()
+
     _replies: LIST[string]
 
     is_ready: bool => true
@@ -42,12 +46,17 @@ class CHECKER: Editing.Analyzer is
     // How many times it was started.
     starts: int
     _path: string
+    _sources: Collections.MAP[string, string]
+
+    // Whether it answers a question about a call with an error.
+    call_fails: bool public
 
     init() is
         requests = LIST[string]()
         _replies = LIST[string]()
         described = "x: int"
         _path = ""
+        _sources = Collections.MAP[string, string]()
         declared = LIST[(path: string, line: int, column: int)]()
         uses = LIST[(path: string, line: int, column: int)]()
         closed = LIST[string]()
@@ -110,9 +119,28 @@ class CHECKER: Editing.Analyzer is
             _replies.add("{{\"kind\":\"hover\",\"signature\":\"{described}\",\"doc\":\"What it does.\"}}")
             return
         when "signature" then
+            let value = ANALYSIS_MESSAGES.parse(request)!
+            let line = ANALYSIS_MESSAGES.number(value, "line")
+            let column = ANALYSIS_MESSAGES.number(value, "column")
+            // It hasn't been sent the text of a library's file.
+            let path = ANALYSIS_MESSAGES.text(value, "path")!
+            let lines = (if _sources.contains_key(path) then _sources[path] else "" fi).split('\n')
+            let before = if line <= lines.count then "{lines |> take(line - 1) |> join("\n")}{lines[line - 1].substring(0, column - 1)}" else "" fi
+            let is_in_call = (before |> count(c => c == '(')) > (before |> count(c => c == ')'))
+
+            let signatures =
+                if is_in_call then
+                    "{{\"label\":\"f(a: int, b: int)\",\"parameters\":[\"a: int\",\"b: int\"]}},{{\"label\":\"f()\",\"parameters\":[]}}"
+                else
+                    ""
+                fi
+
             _replies.add(
-                "{{\"kind\":\"signature\",\"best_signature_index\":0,\"current_parameter_index\":1,\"signatures\":["
-                "{{\"label\":\"f(a: int, b: int)\",\"parameters\":[\"a: int\",\"b: int\"]}}]}}")
+                if call_fails then
+                    "{{\"kind\":\"error\",\"message\":\"failed\"}}"
+                else
+                    "{{\"kind\":\"signature\",\"best_signature_index\":0,\"current_parameter_index\":1,\"signatures\":[{signatures}]}}"
+                fi)
             return
         else
         esac
@@ -126,6 +154,10 @@ class CHECKER: Editing.Analyzer is
 
         let path = Json.as_string(Json.get(file, "path")!)!
         _path = path
+
+        for f in files do
+            _sources[Json.as_string(Json.get(f, "path")!)!] = Json.as_string(Json.get(f, "source")!)!
+        od
 
         let paths = [Json.as_string(Json.get(f, "path")!)! for f in files]
 
@@ -244,7 +276,7 @@ the_newest_text_is_checked() is
     assert session.status.ends_with("1:2") /\ !session.status.contains("problem")
     assert checker.requests[0].contains("/other.ghul")
     assert !(checker.requests |> skip(1) |> any(r => r.contains("/other.ghul")))
-    assert checker.requests[checker.requests.count - 1].contains("\"xad\"")
+    assert checker.others_than_calls[checker.others_than_calls.count - 1].contains("\"xad\"")
 si
 
 @test()
@@ -263,7 +295,7 @@ other_files_are_left_out_if_they_add_errors() is
     assert checked("bad", together, [pause()]).status.contains("1 problem ")
     assert together.requests[2] =~ together.requests[0]
     assert checked("bad", known, [pause()]).status.contains("2 problems ")
-    assert known.requests.count == 1
+    assert known.others_than_calls.count == 1
 si
 
 @test()
@@ -273,7 +305,7 @@ a_file_without_errors_is_checked_once() is
     checker.is_guess = true
     checked("x", checker, [pause()])
 
-    assert checker.requests.count == 1
+    assert checker.others_than_calls.count == 1
 si
 
 @test()
@@ -420,31 +452,32 @@ si
 
 @test()
 the_arguments_of_a_call_are_shown_only_in_it() is
-    assert checked("f(1, 2)", CHECKER(), [pressed([plain(IO.KeyCode.END), plain(IO.KeyCode.LEFT)]), pause()]).status.contains("f(a: int, b: int)")
+    let inside = checked("f(1, 2)", CHECKER(), [pressed([plain(IO.KeyCode.END), plain(IO.KeyCode.LEFT)]), pause()])
+
+    assert inside.status.contains("f(a: int, b: int)  (and 1 more)")
     assert !checked("f(1, 2)", CHECKER(), [pressed([plain(IO.KeyCode.END)]), pause()]).status.contains("f(a: int")
+
+    // They go when the cursor leaves the call.
+    assert !checked("f(1, 2)", CHECKER(), [pressed([plain(IO.KeyCode.END), plain(IO.KeyCode.LEFT)]), pause(), typed(")"), pause()]).status.contains("f(a: int")
 si
 
 @test()
-the_function_of_a_call_is_found() is
-    // The place is where the `|` is.
-    let name = (text: string) => (
-        let at = text.index_of('|')
-        let before = text.substring(0, at).split('\n')
+a_call_can_start_far_above_the_cursor() is
+    let text = "f(\n{repeat("    1,\n", 40) |> string()}"
 
-        Editing.Call.name_at(
-            Editing.TEXT(text.replace("|", "")),
-            Editing.Position(before.count - 1, before[before.count - 1].length)) ?? "-"
-    )
+    assert checked(text, CHECKER(), [pressed([control(IO.KeyCode.END)]), pause()]).status.contains("f(a: int, b: int)")
+si
 
-    assert name("f(1, |") =~ "f"
-    assert name("f(g(1), [2, 3], |)") =~ "f"
-    assert name("f(g(|") =~ "g"
-    assert name("f(\n    1,\n    |") =~ "f"
-    assert name("f(\")\", |") =~ "f"
-    assert name("BOX[int](|") =~ "BOX"
-    assert name("f(1)|") =~ "-"
-    assert name("f([1, |") =~ "-"
-    assert name("if (|") =~ "-"
+@test()
+an_error_about_a_call_shows_nothing_and_the_next_question_is_asked() is
+    let checker = CHECKER()
+
+    checker.call_fails = true
+
+    let session = checked("f(1, 2)", checker, [pressed([plain(IO.KeyCode.END), plain(IO.KeyCode.LEFT)]), pause(), pressed([control('e')]), pause()])
+
+    assert !session.status.contains("f(a: int")
+    assert session.terminal[1].contains("What it does.") \/ session.terminal[2].contains("What it does.")
 si
 
 @test()

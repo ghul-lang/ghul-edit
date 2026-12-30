@@ -281,7 +281,7 @@ pointed(content: string, checker: CHECKER, parts: LIST[IO.Input?][]) -> TERMINAL
 
     let editor = Editing.EDITOR(Editing.DOCUMENT(path, place), RESTING(all(([rest] ++ parts) |> list())), place, text => terminal.write(text))
 
-    editor.analyzer = checker
+    editor.analyzer = Editing.GHUL_ANALYZER(checker)
     editor.run()
     IO.File.delete(path)
     assert !terminal.is_wrong else "the terminal was given something wrong"

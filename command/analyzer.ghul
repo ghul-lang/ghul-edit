@@ -4,7 +4,7 @@ use Json.Value
 /// The compiler of the `ghul` command, which this starts for the project that a file is in.
 ///
 /// - path: the whole path of the file
-class COMPILER(path: string): Editing.Analyzer, Ghul.Disposable is
+class COMPILER(path: string): Editing.AnalyzerConnection, Ghul.Disposable is
     // The longest reply, in characters.
     REPLY_LIMIT: int static => 100_000_000
 
