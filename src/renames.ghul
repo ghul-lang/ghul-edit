@@ -1,36 +1,15 @@
 namespace Editing is
     use default
-    use Ghul.Repl.ANALYSIS_MESSAGES
     use Ghul.Repl.Host.GHUL_LEXER
     use Ghul.Repl.Host.TokenKind
 
-    /// Asks the analyzer to rename something, and reads the reply.
-    class RENAMES is
-        init() is si
-
-        /// The request to rename what the name at a position means. Lines and columns count from 1. The reply is "rename".
-        request(path: string, line: int, column: int, new_name: string) -> string static is
-            let result = ANALYSIS_MESSAGES.position("rename", path, line, column)
-
-            Json.set(result, "new_name", Json.of(new_name))
-
-            return Json.write(result)
-        si
-
-        /// What the reply replaces in each file. Several uses can have the same place, which is then there once.
-        replacements(reply: string) -> LIST[(path: string, parts: LIST[REPLACEMENT])] static is
+    /// What renaming something changes.
+    namespace Renames is
+        /// The replacements in each file, in the order of the text. Several uses can have the same place, which is then there once.
+        by_file(parts: LIST[(path: string, part: REPLACEMENT)]) -> LIST[(path: string, parts: LIST[REPLACEMENT])] is
             let result = LIST[(path: string, parts: LIST[REPLACEMENT])]()
 
-            for item in ANALYSIS_MESSAGES.items(ANALYSIS_MESSAGES.parse(reply), "edits") do
-                let path = ANALYSIS_MESSAGES.text(item, "file") ?? ""
-                let line = ANALYSIS_MESSAGES.number(item, "start_line") - 1
-
-                // The end is the last character, and columns count from 1. So as an index, it is the one after that.
-                let part = REPLACEMENT(
-                    Position(line, ANALYSIS_MESSAGES.number(item, "start_column") - 1),
-                    Position(ANALYSIS_MESSAGES.number(item, "end_line") - 1, ANALYSIS_MESSAGES.number(item, "end_column")),
-                    ANALYSIS_MESSAGES.text(item, "new_name") ?? "")
-
+            for (path, part) in parts do
                 if let known = result |> find(r => r.path =~ path) then
                     if !(known.parts |> any(p => p.from =~ part.from)) then
                         known.parts.add(part)
@@ -44,7 +23,7 @@ namespace Editing is
         si
 
         /// Whether something can have this name.
-        is_name(name: string) -> bool static is
+        is_name(name: string) -> bool is
             if name.length == 0 \/ name[0].is_digit \/ !(name |> all(c => Line.is_in_name(c))) then
                 return false
             fi

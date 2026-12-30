@@ -1,21 +1,10 @@
 namespace Editing is
     use default
-    use Ghul.Repl.Host.GHUL_LEXER
-    use Ghul.Repl.Host.TokenKind
 
-    /// Finds how far in a line of ghūl source starts.
+    /// What the editor knows about the lines of any file, whatever is in it.
     namespace Blocks is
-        // How many lines back the start of a block is looked for.
-        _LINES: int => 2000
-
-        _OPENS: string[] => ["is", "then", "else", "do", "try", "finally"]
-        // The words between the start and the end of a block.
-        _MIDDLES: string[] => ["then", "elif", "else", "when", "catch", "finally"]
-
-        _STARTS: string[] => ["is", "if", "do", "case", "try", "(", "[", "{{"]
-        _BRACKETS: string => "()[]{{}}"
-
-        _MARKS: string[] => ["=", "=>", "(", "[", "{{"]
+        _OPENS: string => "([{{"
+        _CLOSES: string => ")]}}"
 
         /// The spaces and tabs that a line starts with.
         indentation(line: string) -> string => line |> take_while(c => c == ' ' \/ c == '\t') |> string()
@@ -30,199 +19,43 @@ namespace Editing is
             else null
             esac
 
-        /// Whether the line after this one starts farther in.
+        /// The other end of the brackets that a bracket at a place starts or ends, or null if there isn't one.
         ///
-        /// - line: the line, up to where it ends
-        opens(line: string) -> bool is
-            let source = code(line).trim_end()
-            let words = _words(source)
+        /// - at: the place, which can also be just after the bracket
+        match(text: TEXT, at: Position) -> Position? is
+            let line = text[at.line]
+            let column = [at.column, at.column - 1] |> find(c => c >= 0 /\ c < line.length /\ (_OPENS.contains(line[c]) \/ _CLOSES.contains(line[c])))
 
-            return
-                words.count > 0 /\ (
-                    (_OPENS |> any(w => w =~ words[words.count - 1]) /\ source.ends_with(words[words.count - 1])) \/
-                    (_MARKS |> any(m => source.ends_with(m))) \/
-                    words[0] =~ "catch")
-        si
-
-        /// The line that starts the block which a word ends or goes on with, or null if the word doesn't do that.
-        ///
-        /// - line: the line that the word is in
-        /// - word: the only word in it
-        start_of(text: TEXT, line: int, word: string) -> int? is
-            let starts = case word
-                when "si" then ["is"]
-                when "fi", "elif" then ["if"]
-                when "else" then ["if", "case"]
-                when "od" then ["do"]
-                when "esac", "when" then ["case"]
-                when "yrt", "catch", "finally" then ["try"]
-                when ")" then ["("]
-                when "]" then ["["]
-                when "}}" then ["{{"]
-                else return null
-                esac
-
-            // How many blocks of each kind end between here and there.
-            let depths = starts |> map(_ => 0) |> LIST()
-
-            for back in 1::min(line, _LINES) do
-                let words = _words(code(text[line - back]))
-
-                for last in 1::words.count do
-                    let word_there = words[words.count - last]
-
-                    for s in 0..starts.count do
-                        if word_there =~ _end_of(starts[s]) then
-                            depths[s] = depths[s] + 1
-                        elif word_there =~ starts[s] then
-                            if depths[s] == 0 then
-                                return line - back
-                            fi
-
-                            depths[s] = depths[s] - 1
-                        fi
-                    od
-                od
-            od
-
-            return null
-        si
-
-        /// The other end of the block or the brackets that a word or a bracket at a place starts or ends. For a word in the middle of a
-        /// block, such as `else`, this is the end. It is null if there isn't one.
-        ///
-        /// - at: the place, which can also be just after the word
-        /// - has_words: whether the text is ghūl source. If not, only brackets count
-        match(text: TEXT, at: Position, has_words: bool) -> Position? is
-            // Find all the blocks from the start of the text, because an `if` in `[x for x in y if x > 0]` doesn't have an end.
-            let open = LIST[(word: string, position: Position, is_wanted: bool)]()
-            let place = _wanted_at(if has_words then code(text[at.line]) else text[at.line] fi, at.column, has_words)
-
-            if !place? then
+            if !column? then
                 return null
             fi
 
-            for line in 0..text.count do
-                for (word, column) in _tokens(if has_words then code(text[line]) else text[line] fi) do
-                    let is_here = line == at.line /\ column == place
+            let is_backwards = _CLOSES.contains(line[column])
+            let kind = max(_OPENS.index_of(line[column]), _CLOSES.index_of(line[column]))
+            let depth mut = 0
+            let i mut = at.line
+            let c mut = column
 
-                    if _STARTS |> any(s => s =~ word) /\ (has_words \/ _is_bracket(word)) then
-                        open.add((word = word, position = Position(line, column), is_wanted = is_here))
-                    elif is_here /\ _MIDDLES |> any(m => m =~ word) then
-                        let last mut = open.count - 1
-
-                        // A `then` belongs to an `if`, and an `else` can also belong to a `case`.
-                        while last >= 0 /\ !(_middles_of(open[last].word) |> any(m => m =~ word)) do
-                            last = last - 1
-                        od
-
-                        if last < 0 then
-                            return null
-                        fi
-
-                        open[last] = (word = open[last].word, position = open[last].position, is_wanted = true)
-                    elif has_words \/ _is_bracket(word) then
-                        let last mut = open.count - 1
-
-                        while last >= 0 /\ !(_end_of(open[last].word) =~ word) do
-                            last = last - 1
-                        od
-
-                        if last >= 0 then
-                            if is_here then
-                                return open[last].position
-                            elif open[last].is_wanted then
-                                return Position(line, column)
-                            fi
-
-                            open.remove_range(last, open.count - last)
-                        elif is_here then
-                            return null
-                        fi
+            while i >= 0 /\ i < text.count do
+                while c >= 0 /\ c < text[i].length do
+                    if text[i][c] == _OPENS[kind] then
+                        depth = depth + 1
+                    elif text[i][c] == _CLOSES[kind] then
+                        depth = depth - 1
                     fi
+
+                    if depth == 0 then
+                        return Position(i, c)
+                    fi
+
+                    c = c + if is_backwards then -1 else 1 fi
                 od
+
+                i = i + if is_backwards then -1 else 1 fi
+                c = if is_backwards /\ i >= 0 then text[i].length - 1 else 0 fi
             od
 
             return null
-        si
-
-        // The column of the word or bracket at a column of a line that can have another end, or null.
-        _wanted_at(source: string, column: int, has_words: bool) -> int? is
-            let here = _tokens(source) |> filter(t =>
-                t.column <= column /\ column <= t.column + t.word.length /\
-                (_is_bracket(t.word) \/ (has_words /\ (_STARTS ++ _MIDDLES ++ (_STARTS |> map(s => _end_of(s))) |> any(w => w =~ t.word))))) |> LIST()
-
-            // The one that starts at the place comes before the one that ends there.
-            return if here.count > 0 then here[here.count - 1].column else null fi
-        si
-
-        _is_bracket(word: string) -> bool => word.length == 1 /\ _BRACKETS.contains(word)
-
-        _middles_of(start: string) -> string[] =>
-            case start
-            when "if" then ["then", "elif", "else"]
-            when "case" then ["when", "then", "else"]
-            when "try" then ["catch", "finally"]
-            else []
-            esac
-
-        /// The same line with spaces in place of comments, and quotes in place of strings.
-        code(line: string) -> string is
-            let result mut = line
-
-            for span in GHUL_LEXER.spans(line) do
-                if span.kind == TokenKind.STRING \/ span.kind == TokenKind.COMMENT then
-                    let filled = "".pad_right(span.length, if span.kind == TokenKind.STRING then '"' else ' ' fi)
-
-                    result = "{result.substring(0, span.start)}{filled}{result.substring(span.start + span.length)}"
-                fi
-            od
-
-            return result
-        si
-
-        _end_of(start: string) -> string =>
-            case start
-            when "is" then "si"
-            when "if" then "fi"
-            when "do" then "od"
-            when "case" then "esac"
-            when "try" then "yrt"
-            when "(" then ")"
-            when "[" then "]"
-            else "}}"
-            esac
-
-        // The names, keywords and brackets of a line, in order.
-        _words(source: string) -> LIST[string] => _tokens(source) |> map(t => t.word) |> LIST()
-
-        // The same, each with the column that it starts at.
-        _tokens(source: string) -> LIST[(word: string, column: int)] is
-            let result = LIST[(word: string, column: int)]()
-            let i mut = 0
-
-            while i < source.length do
-                let start = i
-
-                while i < source.length /\ Line.is_in_name(source[i]) do
-                    i = i + 1
-                od
-
-                if i > start then
-                    // A keyword after a backtick is a name.
-                    if start == 0 \/ source[start - 1] != '`' then
-                        result.add((word = source.substring(start, i - start), column = start))
-                    fi
-                else
-                    if source[i] != ' ' /\ source[i] != '\t' then
-                        result.add((word = "{source[i]}", column = i))
-                    fi
-
-                    i = i + 1
-                fi
-            od
-
-            return result
         si
     si
 si

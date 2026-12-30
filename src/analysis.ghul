@@ -1,19 +1,5 @@
 namespace Editing is
     use default
-    use Ghul.Repl.ANALYSIS_MESSAGES
-    use Ghul.Repl.ANALYSIS_PROBLEM
-
-    /// A question about a place in the text.
-    ///
-    /// - ask: asks the analyzer, which has the newest text then
-    /// - answer: gets the reply, if the question was a request that this sent
-    class QUERY(ask: (Analyzer) -> void public, answer: (string) -> void public) is
-        /// Makes one that sends a request.
-        init(request: string, answer: (string) -> void) is self.init((analyzer: Analyzer) => analyzer.send(request), answer); si
-
-        /// Makes one for a method of the analyzer that has a function for the answer.
-        init(ask: (Analyzer) -> void) is self.init(ask, (reply: string) is si); si
-    si
 
     /// A file that the analyzer checks.
     ///
@@ -27,11 +13,11 @@ namespace Editing is
         is_ready: bool public
 
         /// What the compiler reports about it, in the order of the lines.
-        problems: LIST[ANALYSIS_PROBLEM] public
+        problems: LIST[PROBLEM] public
 
         init(..) is
             sent = -1
-            problems = LIST[ANALYSIS_PROBLEM]()
+            problems = LIST[PROBLEM]()
         si
 
         /// The path with what is in the file now.
@@ -75,11 +61,16 @@ namespace Editing is
         // If each file is a program of its own, the only one that the analyzer has now. If not, null.
         _alone: CHECKED_FILE?
 
-        // The question to ask when the analyzer has the newest text, and the one that a reply is due for.
-        _next: QUERY?
-        _asked: QUERY?
+        // The question to ask when the analyzer has the newest text.
+        _next: ((Analyzer) -> void)?
 
+        // Whether a reply is due, and whether that is for a question.
         _is_asked: bool
+        _is_question: bool
+
+        // The questions that only need the text, to ask when the analyzer has the newest one, and how many replies to those are due.
+        _text_questions: LIST[(Analyzer) -> void]
+        _text_questions_due: int
 
         // Whether problems in the rest of the program can be out of date, whether a reply about those is due, and the time since the
         // last reply about the text.
@@ -95,7 +86,7 @@ namespace Editing is
         _refused: int
 
         /// Whether a reply is due, or it is still starting.
-        is_waiting: bool => !has_failed /\ (_is_asked \/ !_analyzer.is_ready)
+        is_waiting: bool => !has_failed /\ (_is_asked \/ _text_questions_due > 0 \/ !_analyzer.is_ready)
 
         /// Whether it has replied about the file that is shown.
         is_ready: bool => _shown.is_ready
@@ -111,7 +102,7 @@ namespace Editing is
 
         /// What the compiler reports about the file that is shown, in the order of the lines. It can be about the text as it was a
         /// moment ago, or before the analyzer became unavailable.
-        problems: LIST[ANALYSIS_PROBLEM] => (_library ?? _shown).problems
+        problems: LIST[PROBLEM] => (_library ?? _shown).problems
 
         _text: TEXT => (_library ?? _shown).text
 
@@ -123,6 +114,7 @@ namespace Editing is
             _sent = LIST[CHECKED_FILE]()
             _closed = LIST[(path: string, source: string)]()
             _sent_closed = LIST[(path: string, source: string)]()
+            _text_questions = LIST[(Analyzer) -> void]()
             _checked_time = Time.Stopwatch.start_new()
             analyzer.start()
         si
@@ -196,14 +188,40 @@ namespace Editing is
                 _ask()
             fi
 
+            // These don't wait until the text has been checked.
+            if _text_questions.count > 0 /\ _shown.sent == _shown.text.version /\ !_unavailable_time? then
+                let questions = _text_questions
+
+                _text_questions = LIST[(Analyzer) -> void]()
+                _text_questions_due = _text_questions_due + questions.count
+                questions |> each(ask => ask(_analyzer))
+            fi
+
             return is_new
         si
 
         /// Whether a question waits for its reply.
-        has_query: bool => _next? \/ _asked?
+        has_query: bool => _next? \/ _is_question
 
-        /// Asks something once the analyzer has the newest text. It takes the place of a question that hasn't been sent.
-        ask(query: QUERY) is _next = query; si
+        /// Asks something once the analyzer has the newest text and has checked it. It takes the place of a question that hasn't been
+        /// asked.
+        ///
+        /// - question: calls the method of the analyzer that asks
+        ask(question: (Analyzer) -> void) is _next = question; si
+
+        /// Whether `Analyzer.indentation_at` can be asked about the file that is shown.
+        indents: bool => _can_read_text /\ _analyzer.indents
+
+        /// Whether the only word in a line can change where the line starts.
+        can_fit(word: string) -> bool => indents /\ _analyzer.can_fit(word)
+
+        // It doesn't have the text of a library's file from the editor.
+        _can_read_text: bool => !has_failed /\ !unavailable? /\ !_library?
+
+        /// Asks where a line starts, as soon as the analyzer has the newest text.
+        ///
+        /// - question: calls the method of the analyzer that asks
+        ask_about_text(question: (Analyzer) -> void) is _text_questions.add(question); si
 
         // A number that is different after a text has changed or a file was opened.
         _version: int => _files |> map(f => f.text.version + 1) |> sum()
@@ -249,13 +267,13 @@ namespace Editing is
                 _send(others, files)
                 _sent_closed |> each(c => _analyzer.close(c.path))
                 _unavailable_time = null
-            elif let query = _next /\ !_unavailable_time? then
-                _asked = query
+            elif let question = _next /\ !_unavailable_time? then
                 _next = null
+                _is_question = true
                 _is_asked = true
-                query.ask(_analyzer)
+                question(_analyzer)
             elif _is_incomplete /\ !_unavailable_time? /\ _checked_time.elapsed_milliseconds >= COMPILE_WAIT then
-                _analyzer.send(ANALYSIS_MESSAGES.compile())
+                _analyzer.check_rest()
                 _is_compiling = true
                 _is_asked = true
             fi
@@ -263,7 +281,7 @@ namespace Editing is
 
         // Sends the text of files that aren't open, and then of some that are.
         _send(others: Iterable[(path: string, source: string)], files: LIST[CHECKED_FILE]) is
-            _analyzer.send(ANALYSIS_MESSAGES.edit(others ++ (files |> map(f => f.content))))
+            _analyzer.check(others ++ (files |> map(f => f.content)))
             _sent = files
             _sent_version = _version
             _is_asked = true
@@ -283,7 +301,7 @@ namespace Editing is
                     let empty = (_others |> map(o => o.path)) ++ (open |> map(f => f.path)) |> map(p => (path = p, source = ""))
 
                     _errors = errors
-                    _analyzer.send(ANALYSIS_MESSAGES.edit(empty ++ [file]))
+                    _analyzer.check(empty ++ [file])
                 fi
 
                 return errors == 0
@@ -296,7 +314,7 @@ namespace Editing is
             fi
 
             _first = null
-            _analyzer.send(ANALYSIS_MESSAGES.edit(_others ++ (open |> map(f => f.content)) ++ [file]))
+            _analyzer.check(_others ++ (open |> map(f => f.content)) ++ [file])
 
             for f in open do
                 f.sent = f.text.version
@@ -305,62 +323,64 @@ namespace Editing is
             return false
         si
 
-        _message_of(reply: string) -> string? =>
-            if let value = ANALYSIS_MESSAGES.parse(reply) then ANALYSIS_MESSAGES.text(value, "message") else null fi
-
-        // Gives whether the reply says something about the file that is shown.
-        _read(reply: string) -> bool is
-            let kind = ANALYSIS_MESSAGES.kind_of(reply) ?? ""
-
-            case kind
-            when "completion", "hover", "signature", "definition", "references", "rename", "format" then
-                let query = _asked
+        // Gives whether the reply says something new.
+        _read(reply: AnalyzerReply) -> bool is
+            case reply
+            when a: AnalyzerReply.ANSWERED then
+                let was_asked = _is_question
 
                 _is_asked = false
-                _asked = null
-                query?.answer(reply)
+                _is_question = false
 
-                return query?
-            when "error" then
-                _is_asked = false
-                _asked = null
-                _is_compiling = false
-                _is_incomplete = false
-
-                return false
-            when "unavailable" then
-                _is_asked = false
-                _asked = null
-                _is_compiling = false
-                _unavailable_time = Time.Stopwatch.start_new()
-                _refused = _sent_version
-                unavailable = _message_of(reply) ?? "the file can't be checked now"
-                _shown.sent = -1
-
-                for file in _sent do
-                    file.sent = -1
-                od
-
-                _closed.insert_range(0, _sent_closed |> filter(s => !(_closed |> any(c => c.path =~ s.path)) /\ !(_files |> any(f => f.path =~ s.path))) |> LIST())
-                _sent_closed.clear()
-
-                if _first? then
-                    // Send the other files again too.
-                    _first = null
-                    _errors = null
-                    _has_others = false
+                if !a.is_answered then
+                    _is_compiling = false
+                    _is_incomplete = false
                 fi
 
+                return was_asked
+            when _: AnalyzerReply.TEXT_ANSWERED then
+                _text_questions_due = max(0, _text_questions_due - 1)
+
                 return true
-            when "diagnostics" then
-            else
-                return false
+            when u: AnalyzerReply.UNAVAILABLE then
+                _be_unavailable(u.why)
+
+                return true
+            when c: AnalyzerReply.CHECKED then
+                return _read_check(c.check)
             esac
+        si
 
-            let check = ANALYSIS_MESSAGES.check(reply)
+        _be_unavailable(why: string) is
+            _is_asked = false
+            _is_question = false
+            _is_compiling = false
+            _text_questions.clear()
+            _text_questions_due = 0
+            _unavailable_time = Time.Stopwatch.start_new()
+            _refused = _sent_version
+            unavailable = why
+            _shown.sent = -1
 
+            for file in _sent do
+                file.sent = -1
+            od
+
+            _closed.insert_range(0, _sent_closed |> filter(s => !(_closed |> any(c => c.path =~ s.path)) /\ !(_files |> any(f => f.path =~ s.path))) |> LIST())
+            _sent_closed.clear()
+
+            if _first? then
+                // Send the other files again too.
+                _first = null
+                _errors = null
+                _has_others = false
+            fi
+        si
+
+        // Gives whether it is about the file that is shown.
+        _read_check(check: CHECK) -> bool is
             // The analyzer can also report about the files by itself, such as before it answers a question.
-            if !_asked? then
+            if !_is_question then
                 _is_asked = false
             fi
 
@@ -369,7 +389,7 @@ namespace Editing is
             _is_compiling = false
             _checked_time.restart()
 
-            if let file = _first /\ !_is_known(file, check.problems |> count(p => p.path =~ file.path /\ p.severity == 1)) then
+            if let file = _first /\ !_is_known(file, check.problems |> count(p => p.path =~ file.path /\ p.is_error)) then
                 _is_asked = true
 
                 return false
@@ -381,9 +401,8 @@ namespace Editing is
                 if check.paths |> any(p => p =~ file.path) then
                     file.is_ready = true
                     file.problems = check.problems
-                        |> filter(p => p.path =~ file.path /\ p.severity <= 2)
-                        |> sort((a, b) =>
-                            if a.start_line != b.start_line then a.start_line - b.start_line else a.start_column - b.start_column fi)
+                        |> filter(p => p.path =~ file.path)
+                        |> sort((a, b) => a.from <> b.from)
                         |> LIST()
                 fi
             od
@@ -392,28 +411,28 @@ namespace Editing is
         si
 
         /// Where a problem starts, which is moved into the text if that has become shorter.
-        place(problem: ANALYSIS_PROBLEM) -> Position is
-            let line = clamp(problem.start_line - 1, 0, _text.count - 1)
+        place(problem: PROBLEM) -> Position is
+            let line = clamp(problem.from.line, 0, _text.count - 1)
 
-            return Position(line, clamp(problem.start_column - 1, 0, _text[line].length))
+            return Position(line, clamp(problem.from.column, 0, _text[line].length))
         si
 
         /// The first problem that starts in a line, or null. An error comes before a warning.
-        at(line: int) -> ANALYSIS_PROBLEM? is
+        at(line: int) -> PROBLEM? is
             let here = problems |> filter(p => place(p).line == line) |> LIST()
 
-            return here |> find(p => p.severity == 1) ?? (here |> first())
+            return here |> find(p => p.is_error) ?? (here |> first())
         si
 
         /// The problem that a place is in, or null. An error comes before a warning.
-        at(position: Position) -> ANALYSIS_PROBLEM? is
-            let here = problems |> filter(p => !(position < place(p)) /\ position < Position(p.end_line - 1, p.end_column - 1)) |> LIST()
+        at(position: Position) -> PROBLEM? is
+            let here = problems |> filter(p => !(position < place(p)) /\ position < p.to) |> LIST()
 
-            return here |> find(p => p.severity == 1) ?? (here |> first())
+            return here |> find(p => p.is_error) ?? (here |> first())
         si
 
         /// The next problem after a place, or the last one before it. It goes on from the other end of the text.
-        next(from: Position, is_backwards: bool) -> ANALYSIS_PROBLEM? =>
+        next(from: Position, is_backwards: bool) -> PROBLEM? =>
             if is_backwards then
                 let before = problems |> filter(p => place(p) < from) |> LIST()
                 let all = if before.count > 0 then before else problems fi
@@ -429,11 +448,11 @@ namespace Editing is
         marks(line: int, code: (bool) -> string) -> COLORED[] =>
             problems
                 |> filter(p => place(p).line == line)
-                |> map(p => _mark(p, _text[line], code(p.severity == 1)))
+                |> map(p => _mark(p, _text[line], code(p.is_error)))
                 |> list()
 
-        _mark(problem: ANALYSIS_PROBLEM, line: string, code: string) -> COLORED is
-            let end = if problem.end_line > problem.start_line then line.length else min(problem.end_column - 1, line.length) fi
+        _mark(problem: PROBLEM, line: string, code: string) -> COLORED is
+            let end = if problem.to.line > problem.from.line then line.length else min(problem.to.column, line.length) fi
 
             // It has at least one character, which is the last one if the problem is at the end of the line.
             let start = max(0, min(place(problem).column, line.length - 1))

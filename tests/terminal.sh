@@ -50,6 +50,31 @@ printf 'use default\nwrite_line("{[1].cont}")\n[1]' > "$work/file.ghul"
 grep -q "member 'cont' not found" "$work/screen" || fail "the mistake wasn't shown"
 tail -n 1 "$work/file.ghul" | grep -qx '\[1\].count' || fail "the name wasn't completed"
 
+# The compiler says where each line starts, both for a new line and for one with a word that ends a block.
+printf 'use default\nbad_name\n' > "$work/file.ghul"
+{
+    for i in $(seq 300); do if grep -q "1 problem" "$work/screen"; then break; fi; sleep 0.2; done
+    printf '\033[1;5F'; sleep 0.5
+    for keys in 'f(x: int) is' '\r' 'if x > 0 then' '\r' 'write_line(' '\r' 'x' '\r' ')' '\r' 'else' '\r' 'size()' '\r' 'fi' '\r' 'si' '\r' 'for i in 1::3 do' '\r' 'f(i)' '\r' 'od' '\r' '\023' '\021'; do printf "$keys"; sleep 0.5; done
+} | script -qfec "stty rows 20 cols 90; '$edit' '$work/file.ghul'" "$work/screen" > /dev/null
+
+cat > "$work/expected" <<'END'
+f(x: int) is
+    if x > 0 then
+        write_line(
+            x
+        )
+    else
+        size()
+    fi
+si
+for i in 1::3 do
+    f(i)
+od
+END
+sed -n '3,14p' "$work/file.ghul" | diff "$work/expected" - || fail "the lines don't start where the compiler says"
+rm "$work/expected"
+
 # The compiler finds a declaration in another file of the project, and Ctrl-B goes back to change the first file.
 mkdir "$work/project"
 cat > "$work/project/ghul-project.json" <<'END'
@@ -58,8 +83,10 @@ END
 printf 'twice(3)\nbad_name\n' > "$work/project/main.ghul"
 printf '\ntwice(n: int) -> int => n * 2\n' > "$work/project/twice.ghul"
 {
+    for i in $(seq 100); do if grep -q "Escape closes the list" "$work/screen"; then break; fi; sleep 0.2; done
+    printf '\033'
     for i in $(seq 300); do if grep -q "1 problem" "$work/screen"; then break; fi; sleep 0.2; done
-    printf '\033'; sleep 0.5
+    sleep 0.5
     for keys in '\004' 'x' '\023' '\002' 'y' '\023' '\021'; do printf "$keys"; sleep 0.5; done
 } | script -qfec "stty rows 12 cols 90; '$edit' '$work/project'" "$work/screen" > /dev/null
 
@@ -70,8 +97,10 @@ printf '\ntwice(n: int) -> int => n * 2\n' > "$work/project/twice.ghul"
 printf 'twice(3) // twice\ntwice(4)\nbad_name\n' > "$work/project/main.ghul"
 printf '\ntwice(n: int) -> int => n * 2\n' > "$work/project/twice.ghul"
 {
+    for i in $(seq 100); do if grep -q "Escape closes the list" "$work/screen"; then break; fi; sleep 0.2; done
+    printf '\033'
     for i in $(seq 300); do if grep -q "1 problem" "$work/screen"; then break; fi; sleep 0.2; done
-    printf '\033'; sleep 0.5
+    sleep 0.5
     printf '\033OQ'
     for i in $(seq 100); do if grep -q "Rename twice to" "$work/screen"; then break; fi; sleep 0.2; done
     printf 'double\r'
@@ -85,8 +114,10 @@ printf '\ntwice(n: int) -> int => n * 2\n' > "$work/project/twice.ghul"
 # F12 opens a library's file to read, F1 and F12 work there, and Alt-Left goes back to the project's file.
 printf 'use default\nlet n = [1] |> count()\nbad_name\n' > "$work/project/main.ghul"
 {
+    for i in $(seq 100); do if grep -q "Escape closes the list" "$work/screen"; then break; fi; sleep 0.2; done
+    printf '\033'
     for i in $(seq 300); do if grep -q "1 problem" "$work/screen"; then break; fi; sleep 0.2; done
-    printf '\033'; sleep 0.5
+    sleep 0.5
     printf '\033[B\033[F\033[D\033[D\033[D\033[24~'
     for i in $(seq 100); do if grep -q "read-only" "$work/screen"; then break; fi; sleep 0.2; done
     printf 'x'; sleep 0.5; printf '\033OP'; sleep 1
@@ -103,8 +134,10 @@ grep -q "count\[" "$work/screen" || fail "the name in the library wasn't describ
 printf 'twice(3)\nbad_name\n' > "$work/project/main.ghul"
 printf '\ntwice(n: int) -> int => n * 2\nother() -> int   =>   twice(4)\n' > "$work/project/twice.ghul"
 {
+    for i in $(seq 100); do if grep -q "Escape closes the list" "$work/screen"; then break; fi; sleep 0.2; done
+    printf '\033'
     for i in $(seq 300); do if grep -q "1 problem" "$work/screen"; then break; fi; sleep 0.2; done
-    printf '\033'; sleep 0.5
+    sleep 0.5
     printf '\025'
     for i in $(seq 100); do if grep -q "2 uses of twice" "$work/screen"; then break; fi; sleep 0.2; done
     printf 'other\r'; sleep 0.5; printf '\013i'

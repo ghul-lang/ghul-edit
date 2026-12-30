@@ -2,6 +2,7 @@
     "name": "ghul-edit-tests",
     "kind": "program",
     "targets": ["native"],
+    "language": { "reflection": "roots" },
     "sources": ["program.ghul"],
     "dependencies": {
         "ghul-runtime": { "version": ">=65.0.0" },

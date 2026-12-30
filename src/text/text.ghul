@@ -175,7 +175,7 @@ namespace Editing is
             return true
         si
 
-        /// Undoes the last change. Gives the two ends of what it put back, or null if there isn't a change to undo.
+        /// Undoes the last change, and one of the kind `FITTING` with the change before it. Gives the two ends of what it put back, or null if there isn't a change to undo.
         undo() -> (from: Position, to: Position)? is
             if _done == 0 then
                 return null
@@ -186,7 +186,9 @@ namespace Editing is
 
             let change = _changes[_done]
 
-            return (from = change.from, to = _put(change.from, _after(change.from, change.inserted), change.removed))
+            let result = (from = change.from, to = _put(change.from, _after(change.from, change.inserted), change.removed))
+
+            return if change.kind == ChangeKind.FITTING then undo() ?? result else result fi
         si
 
         /// Makes the last undone change again. Gives the two ends of what it put in, or null if there isn't one.
@@ -200,7 +202,9 @@ namespace Editing is
             _done = _done + 1
             _is_open = false
 
-            return (from = change.from, to = _put(change.from, _after(change.from, change.removed), change.inserted))
+            let result = (from = change.from, to = _put(change.from, _after(change.from, change.removed), change.inserted))
+
+            return if _done < _changes.count /\ _changes[_done].kind == ChangeKind.FITTING then redo() ?? result else result fi
         si
 
         // The place after `text` if it starts at `from`.
@@ -250,6 +254,8 @@ namespace Editing is
         TYPING,
         /// Backspace or Delete.
         ERASING,
+        /// The indentation that a line gets for what was typed in it, which is undone with the change before it.
+        FITTING,
         /// Anything else, which is always a change by itself.
         OTHER
     si
