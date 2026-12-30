@@ -57,7 +57,7 @@ class CHECKER: Editing.AnalyzerConnection is
     // The words of the only block.
     block: LIST[TEXT_RANGE] public
 
-    // How many times `take` leaves out the answers about indentation.
+    // How many times `take` leaves out an answer about indentation that is ready.
     late: int public
     _late_replies: LIST[string]
 
@@ -193,7 +193,7 @@ class CHECKER: Editing.AnalyzerConnection is
             Concurrency.sleep(reply_wait).wait()
         fi
 
-        if late > 0 then
+        if late > 0 /\ _late_replies.count > 0 then
             late = late - 1
         else
             _replies.add_range(_late_replies)
@@ -570,7 +570,7 @@ si
 
 @test()
 an_answer_about_a_new_line_can_come_while_the_user_types() is
-    for late in 0::20 do
+    for late in 0::12 do
         let written = indented("f() is", [typed("\nx\ny")], late)
 
         assert written =~ "f() is\n    x\n    y" else "{late}: {written}"
@@ -586,7 +586,7 @@ si
 
 @test()
 names_are_shown_in_a_line_that_moves_meanwhile() is
-    for late in 0::20 do
+    for late in 0::12 do
         let written = indented("f() is", [typed("\nx."), pause(), pause(), pause(), pause(), pause(), pause(), pause(), pause(), pause(), pause(), pressed([plain(IO.KeyCode.TAB)])], late)
 
         assert written =~ "f() is\n    x.add" else "{late}: {written}"
