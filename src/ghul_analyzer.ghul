@@ -18,7 +18,7 @@ namespace Editing is
         send(request: string)
 
         /// The next line that has come, or null if there isn't one yet. Give the editor the line that the compiler writes first too: it says
-        /// what the compiler can do, such as finding blocks. If the analyzer can't answer now but can later, give it an object with the
+        /// what the compiler can do, such as indenting lines. If the analyzer can't answer now but can later, give it an object with the
         /// `kind` "unavailable", and a `message` that says why. The editor sends the text again after a second.
         take() -> string?
 
@@ -42,8 +42,7 @@ namespace Editing is
     ///
     /// - connection: where the requests go
     class GHUL_ANALYZER(connection: AnalyzerConnection): Analyzer is
-        // The requests that only need the text.
-        BLOCKS: string static => "blocks"
+        // The request that only needs the text.
         FORMAT_ON_TYPE: string static => "format_on_type"
 
         _connection
@@ -58,7 +57,6 @@ namespace Editing is
         failure: string? => _connection.failure
         others: (path: string, source: string)[] => _connection.others
         is_guess: bool => _connection.is_guess
-        finds_blocks: bool
         indents: bool
 
         init(..) is _text_answers = LIST[(Response?) -> void]() si
@@ -133,16 +131,11 @@ namespace Editing is
             si)
         si
 
-        block_at(path: string, place: Position, answer: (LIST[(from: Position, to: Position)]) -> void) is
-            _ask_about_text(Request.BLOCKS(path, place.line + 1, place.column + 1), reply is
-                if let block: Response.BLOCKS = reply then
-                    answer(
-                        block.words
-                            |> map(w => (from = _place(w.start_line, w.start_column), to = _place(w.end_line, w.end_column)))
-                            |> LIST())
-                fi
-            si)
-        si
+        can_fit(word: string) -> bool =>
+            case word
+            when "si", "fi", "else", "elif", "od", "when", "esac", "catch", "finally", "yrt", ")", "]" then true
+            else false
+            esac
 
         indentation_at(path: string, place: Position, typed: string, answer: (string?) -> void) is
             _ask_about_text(Request.FORMAT_ON_TYPE(path, place.line + 1, place.column + 1, typed), reply is
@@ -220,13 +213,11 @@ namespace Editing is
             return
                 case reply
                 when first: Response.LISTEN then
-                    finds_blocks = _has(first, "blocks")
                     indents = _has(first, "format-on-type")
                     null
                 when checked: Response.DIAGNOSTICS then AnalyzerReply.CHECKED(_check_in(checked))
                 when failed: Response.ERROR then
-                    if failed.command =~ BLOCKS \/ failed.command =~ FORMAT_ON_TYPE then _finish_about_text(null) else _finish(null) fi
-                when _: Response.BLOCKS then _finish_about_text(reply)
+                    if failed.command =~ FORMAT_ON_TYPE then _finish_about_text(null) else _finish(null) fi
                 when _: Response.FORMAT_ON_TYPE then _finish_about_text(reply)
                 when _: Response.HOVER then _finish(reply)
                 when _: Response.SIGNATURE then _finish(reply)

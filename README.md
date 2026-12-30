@@ -38,7 +38,7 @@ lists the others.
 | Ctrl-O | open a file, or go to one that's already open |
 | Ctrl-W | close the file. If it's the only one, the editor quits |
 | Ctrl-/ | make the selected lines comments, or uncomment them |
-| Ctrl-] | go to the matching bracket. In a `.ghul` file this also goes from `is` to `si`, from `if` to `fi`, and so on |
+| Ctrl-] | go to the matching bracket |
 | Ctrl-D, F12 or Ctrl-click | go to the declaration of a name |
 | Ctrl-B or Alt-Left | go back to where you were before that |
 | Alt-Right | go forward again |
@@ -72,8 +72,8 @@ selected, it unindents the line of the cursor.
 
 When you press Enter, the new line starts as far in as the one before it. In a `.ghul` file it starts one step farther in after a
 line that starts a block, such as one that ends with `is`, `then` or `=>`. When you type `si`, `fi`, `else` or another word that ends
-the block, the editor moves that line back. The compiler tells the editor where the line starts, so this needs compiler 98.2.0 or
-later. Ctrl-] on a word such as `if` needs that too. With an older compiler, or in any other file, the key only finds brackets.
+the block, the editor moves that line back. The compiler tells the editor where the line starts, so this needs compiler 98.4.0 or
+later.
 
 ## the mouse
 

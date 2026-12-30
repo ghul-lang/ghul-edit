@@ -51,11 +51,8 @@ class CHECKER: Editing.AnalyzerConnection is
     // Whether it answers a question about a call with an error.
     call_fails: bool public
 
-    // Whether it says that it finds blocks and indents lines.
+    // Whether it says that it indents lines.
     reads_text: bool public
-
-    // The words of the only block.
-    block: LIST[TEXT_RANGE] public
 
     // How many times `take` leaves out an answer about indentation that is ready.
     late: int public
@@ -70,7 +67,6 @@ class CHECKER: Editing.AnalyzerConnection is
         declared = LIST[(path: string, line: int, column: int)]()
         uses = LIST[(path: string, line: int, column: int)]()
         closed = LIST[string]()
-        block = LIST[TEXT_RANGE]()
         _late_replies = LIST[string]()
     si
 
@@ -80,7 +76,7 @@ class CHECKER: Editing.AnalyzerConnection is
         starts = starts + 1
 
         if reads_text then
-            _reply(Response.LISTEN(["blocks", "format-on-type"] |> LIST(), "1.0.0"))
+            _reply(Response.LISTEN(["format-on-type"] |> LIST(), "1.0.0"))
         fi
     si
 
@@ -107,7 +103,6 @@ class CHECKER: Editing.AnalyzerConnection is
             _reply(Response.RENAME(uses |> map(u => RENAME_EDIT(u.path, u.line, u.column, u.line, u.column + name_length - 1, n.new_name)) |> LIST()))
         when _: Request.HOVER then _reply(Response.HOVER(described, null, described, "What it does.", false, null, false))
         when c: Request.SIGNATURE then _reply(_signature(c))
-        when _: Request.BLOCKS then _reply(Response.BLOCKS(block))
         when t: Request.FORMAT_ON_TYPE then _late_replies.add(_line_of(Response.FORMAT_ON_TYPE(_indentation(t))))
         when e: Request.EDIT then _reply(_checked(e))
         else
@@ -603,21 +598,16 @@ indentation_is_undone_with_what_was_typed() is
 si
 
 @test()
-the_other_end_of_a_block_is_the_compilers() is
-    let content = "if a then\n    b\nfi"
-
-    let ends_at = (keys: IO.Key[]) -> string is
+only_a_word_that_can_move_its_line_is_asked_about() is
+    let asked = (text: string) -> int is
         let checker = CHECKER()
 
         checker.reads_text = true
-        checker.block = [TEXT_RANGE(1, 1, 1, 3), TEXT_RANGE(1, 6, 1, 10), TEXT_RANGE(3, 1, 3, 3)] |> LIST()
+        checked("f() is\n", checker, [pressed([control(IO.KeyCode.END)]), typed(text), pause()])
 
-        return checked(content, checker, [pressed(keys), pressed([control(']')]), pause()]).status
+        return checker.requests |> count(r => isa Request.FORMAT_ON_TYPE(request_in(r)))
     si
 
-    let right = plain(IO.KeyCode.RIGHT)
-
-    assert ends_at([]).ends_with("3:1") /\ ends_at([right, right]).ends_with("3:1")
-    assert ends_at([plain(IO.KeyCode.END)]).ends_with("3:1") /\ ends_at([control(IO.KeyCode.END)]).ends_with("1:1")
-    assert ends_at([plain(IO.KeyCode.DOWN)]).contains("there isn't a bracket or a block")
+    assert asked("name") == 0 /\ asked("a fi") == 0
+    assert asked("size") == 1 /\ asked("fi") == 1
 si

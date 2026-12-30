@@ -842,6 +842,10 @@ namespace Editing is
                 return
             fi
 
+            if !(_analysis?.can_fit(word) ?? false) then
+                return
+            fi
+
             let file = _file
 
             _ask_indentation(place, "{word[word.length - 1]}", wanted is
@@ -1504,25 +1508,10 @@ namespace Editing is
         si
 
         _go_to_match() is
-            let analysis = _analysis
-
-            if !analysis? \/ !analysis.finds_blocks then
-                _go_to_end(Blocks.match(view.text, view.cursor))
-                return
-            fi
-
-            let path = analysis.path
-            let place = view.cursor
-            let answer = _here((words: LIST[(from: Position, to: Position)]) is _go_to_end(Blocks.other_end(words, place)) si)
-
-            analysis.ask_about_text((analyzer: Analyzer) => analyzer.block_at(path, place, answer))
-        si
-
-        _go_to_end(place: Position?) is
-            if place? then
+            if let place = Blocks.match(view.text, view.cursor) then
                 view.jump(place)
             else
-                _message = "there isn't a bracket or a block here that has another end"
+                _message = "there isn't a bracket here that has another end"
             fi
         si
 

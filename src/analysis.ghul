@@ -209,16 +209,16 @@ namespace Editing is
         /// - question: calls the method of the analyzer that asks
         ask(question: (Analyzer) -> void) is _next = question; si
 
-        /// Whether `Analyzer.block_at` can be asked about the file that is shown.
-        finds_blocks: bool => _can_read_text /\ _analyzer.finds_blocks
-
         /// Whether `Analyzer.indentation_at` can be asked about the file that is shown.
         indents: bool => _can_read_text /\ _analyzer.indents
+
+        /// Whether the only word in a line can change where the line starts.
+        can_fit(word: string) -> bool => indents /\ _analyzer.can_fit(word)
 
         // It doesn't have the text of a library's file from the editor.
         _can_read_text: bool => !has_failed /\ !unavailable? /\ !_library?
 
-        /// Asks one of those two as soon as the analyzer has the newest text.
+        /// Asks where a line starts, as soon as the analyzer has the newest text.
         ///
         /// - question: calls the method of the analyzer that asks
         ask_about_text(question: (Analyzer) -> void) is _text_questions.add(question); si

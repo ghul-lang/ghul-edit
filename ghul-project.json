@@ -5,7 +5,7 @@
     "sources": ["src/**/*.ghul"],
     "dependencies": {
         "ghul-runtime": { "version": ">=65.0.0" },
-        "ghul-analysis-protocol": { "path": "../../ghul/analysis-blocks/analysis-protocol" },
+        "ghul-analysis-protocol": { "path": "../../ghul/format-on-type/analysis-protocol" },
         "ghul-editor-support": { "git": "https://github.com/ghul-lang/ghul-cli", "version": ">=13.11.0", "directory": "editor-support" }
     }
 }

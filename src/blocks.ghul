@@ -57,19 +57,5 @@ namespace Editing is
 
             return null
         si
-
-        /// The other end of a block for a place in it: its start if the place is at the last of its words, or else its end. It is null if
-        /// the place isn't at one of the words.
-        ///
-        /// - words: the words of the block, in order
-        other_end(words: LIST[(from: Position, to: Position)], at: Position) -> Position? is
-            let here = 0..words.count |> filter(i => !(at < words[i].from) /\ !(words[i].to < at)) |> LIST()
-
-            // The word that starts at the place comes before the one that ends there.
-            return
-                if here.count == 0 then null
-                elif here[here.count - 1] == words.count - 1 then words[0].from
-                else words[words.count - 1].from fi
-        si
     si
 si

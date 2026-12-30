@@ -43,15 +43,11 @@ namespace Editing is
         /// Formats the text of a file. If that has a syntax error, the answer is the same text.
         format(path: string, source: string, answer: (string?) -> void)
 
-        /// Whether it can answer `block_at`. If not, the editor finds only the other ends of brackets.
-        finds_blocks: bool => false
-
-        /// Finds the words of the block that a word at a place belongs to, such as `if`, `then` and `fi`, in the order of the text. There
-        /// aren't any if the word doesn't belong to one.
-        block_at(path: string, place: Position, answer: (LIST[(from: Position, to: Position)]) -> void) is si
-
         /// Whether it can answer `indentation_at`. If not, each new line starts as far in as the one before it.
         indents: bool => false
+
+        /// Whether the only word in a line, or the only bracket, can change where the line starts. The editor only asks about those.
+        can_fit(word: string) -> bool => true
 
         /// Finds what a line should start with, after something was typed in it. The answer is null if the line is right as it is.
         ///
