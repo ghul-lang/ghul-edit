@@ -1,0 +1,48 @@
+namespace Editing is
+    use default
+
+    /// Knows a programming language, and answers the editor's questions about the files that are open. `GHUL_ANALYZER` is the one for
+    /// ghūl.
+    trait Analyzer open is
+        /// Starts it. The editor calls this once, when the first file that can be checked is open.
+        start()
+
+        /// Whether it can take a request yet. Until then, `take` gives it time to start.
+        is_ready: bool
+
+        /// Finds the call that a place is in the arguments of. The editor doesn't ask anything else before the reply has come.
+        ///
+        /// - path: the file's whole path
+        /// - place: a place in the newest text that the analyzer has been sent
+        /// - answer: gets the call, or null if the place isn't in one. `take` calls this
+        call_at(path: string, place: Position, answer: (CALL_DESCRIPTION?) -> void)
+
+        /// Sends a request that doesn't have a method here yet. It is a line that `ANALYSIS_MESSAGES` makes.
+        send(request: string)
+
+        /// The next reply that has come, or null if there isn't one yet. It is a line that `ANALYSIS_MESSAGES` reads.
+        take() -> string?
+
+        /// Says that the editor has closed a file, after it has sent the text that the file has on the disk.
+        ///
+        /// - path: the file's whole path
+        close(path: string)
+
+        /// Why there won't be any more replies, or null if there can be.
+        failure: string?
+
+        /// The other files of the same program, which the analyzer is given once. The editor leaves out those that it has open.
+        others: (path: string, source: string)[]
+
+        /// Whether `others` can also be programs of their own. They are then left out if the file has fewer errors without them.
+        is_guess: bool
+    si
+
+    /// What an analyzer says about a call.
+    ///
+    /// - declaration: the declaration of the function that fits best
+    /// - from: where the parameter that the place is for starts in the declaration
+    /// - to: where that parameter ends. This is the same as `from` if there isn't one
+    /// - other_count: how many other functions with that name there are
+    class CALL_DESCRIPTION(declaration: string public, from: int public, to: int public, other_count: int public);
+si

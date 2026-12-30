@@ -28,9 +28,9 @@ class FILES(files: (name: string, content: string)[]) is
     at(name: string) -> string => IO.Path.combine(folder, name)
     [name: string]: string => IO.File.read_all_text(at(name))
 
-    edit(name: string, keys: LIST[IO.Input?][], analyzer: Editing.Analyzer?) is edit(name, keys, analyzer, false); si
+    edit(name: string, keys: LIST[IO.Input?][], analyzer: Editing.AnalyzerConnection?) is edit(name, keys, analyzer, false); si
 
-    edit(name: string, keys: LIST[IO.Input?][], analyzer: Editing.Analyzer?, is_folder: bool) is
+    edit(name: string, keys: LIST[IO.Input?][], analyzer: Editing.AnalyzerConnection?, is_folder: bool) is
         let place = PLACE()
 
         place.library = library
@@ -39,7 +39,7 @@ class FILES(files: (name: string, content: string)[]) is
 
         let made = Editing.EDITOR(Editing.DOCUMENT(at(name), place), ASKING(PRESSED(all(([pause()] ++ keys) |> list()), () is si), self), place, text => terminal.write(text))
 
-        made.analyzer = analyzer
+        made.analyzer = if analyzer? then Editing.GHUL_ANALYZER(analyzer) else null fi
         made.refusal = refusal
 
         if is_folder then

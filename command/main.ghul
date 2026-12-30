@@ -55,7 +55,7 @@ entry(args: string[]) -> int is
         let runner = use COMMAND_RUNNER()
 
         editor.palette = palette()
-        editor.analyzer = compiler
+        editor.analyzer = Editing.GHUL_ANALYZER(compiler)
         editor.runner = runner
         editor.uses_mouse = Ghul.environment()["EDIT_MOUSE"] !~ "none"
 

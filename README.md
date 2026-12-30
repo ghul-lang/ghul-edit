@@ -196,12 +196,14 @@ fetches it and compiles it into your program:
 
 Your program implements `Editing.System`, which gives the editor the size of the screen. To use your system's clipboard,
 implement its `copy` and `paste` too. `command/main.ghul` and `command/linux.ghul` are an example. To have colors, set the editor's `palette` before you call `run`. To have errors and
-warnings, set its `analyzer`: `command/analyzer.ghul` is one that starts the compiler. To run programs, set its `runner`:
+warnings, set its `analyzer` to an `Editing.GHUL_ANALYZER`, and give that a connection to the compiler: `command/analyzer.ghul` is one
+that starts it. To run programs, set its `runner`:
 `command/runner.ghul` is one that uses the `ghul` command.
 
 If you don't want the editor to use the mouse, set `uses_mouse` to false before you call `run`.
 
-If your `analyzer` reads files itself, implement its `close` method: the editor calls it when the user closes a file.
+If the compiler behind your connection reads files itself, implement the connection's `close` method: the editor calls it when the
+user closes a file.
 
 To open another file while the editor runs, call its `open` method. If you call it with a directory, the editor lists the files.
 
