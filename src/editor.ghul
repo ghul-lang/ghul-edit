@@ -16,7 +16,8 @@ namespace Editing is
         // Which other file to save to, and whether to replace it if it exists.
         SAVE_AS,
         REPLACE_FILE,
-        SAVE_OVER
+        SAVE_OVER,
+        ASK_ASSISTANT
     si
 
     /// The editor: what each key does, and what the screen has.
@@ -87,6 +88,13 @@ namespace Editing is
 
         /// Runs the program, or null if the editor can't. Set it before `run`.
         runner: Runner? public
+
+        /// Takes requests for a coding agent, or null if there isn't one. Set it before `run`.
+        assistant: Assistant? public
+
+        /// How many milliseconds after the last change the editor saves a file by itself, or null if it only saves when the user asks. Undo
+        /// goes back past these saves too. Set it before `run`.
+        saves_after: int? public
 
         /// Whether the editor uses the mouse, if the terminal can report it. It does unless you change this before `run`.
         uses_mouse: bool public
@@ -167,8 +175,11 @@ namespace Editing is
 
         _message: string
 
-        // What to do after the file is saved: quit, or close the file.
+        // What to do after the file is saved, such as quit or close the file.
         _after_save: (() -> void)?
+
+        // Whether the assistant has answered, and that isn't shown yet.
+        _is_answered: bool
         _is_done: bool
 
         // Whether the left button was pressed in the text, and is still down.
@@ -383,6 +394,7 @@ namespace Editing is
 
                     _open_files()
                     _look_at_files()
+                    _save_unasked(false)
                     _measure()
                     _draw()
                 od
@@ -402,15 +414,23 @@ namespace Editing is
             while left > 0 do
                 _describe_pointed()
 
-                if _update_output() \/ _update_analysis() \/ _to_open.count > 0 then
+                if _update_output() \/ _update_analysis() \/ _to_open.count > 0 \/ _is_answered then
+                    _is_answered = false
+                    return null
+                fi
+
+                let save_in = _save_in
+
+                if save_in <= 0 then
                     return null
                 fi
 
                 let is_waiting = (_checks? /\ _checks.is_waiting) \/ (_panel? /\ !_panel.ending?)
-                let time =
+                let time = min(
+                    save_in,
                     if is_waiting then REPLY_WAIT
                     elif _is_pointing then clamp(REST - int(_pointer_time.elapsed_milliseconds), REPLY_WAIT, max(left, REPLY_WAIT))
-                    else left fi
+                    else left fi)
 
                 if let input = _read(time) then
                     return input
@@ -422,6 +442,34 @@ namespace Editing is
             od
 
             return null
+        si
+
+        // How many milliseconds are left until a file should be saved without asking. The editor doesn't do that while it asks the user something.
+        _save_in: int is
+            let result mut = int.max_value
+
+            if let after = saves_after /\ !_question? then
+                for file in _files |> filter(f => !_dropped.contains(f)) do
+                    result = min(result, file.save_in(after) ?? result)
+                od
+            fi
+
+            return result
+        si
+
+        // Saves the files that should be saved by now, if the editor does that by itself.
+        //
+        // - is_early: also saves those that have just changed
+        _save_unasked(is_early: bool) is
+            if let after = saves_after /\ !_question? then
+                for file in _files do
+                    if let left = file.save_in(after) /\ (is_early \/ left <= 0) /\ !_dropped.contains(file) then
+                        if let why = file.save_unasked() then
+                            _message = why
+                        fi
+                    fi
+                od
+            fi
         si
 
         // Loads the files again that other programs have changed. Not the one that is shown while something is open that has places in
@@ -976,6 +1024,7 @@ namespace Editing is
                 _quit()
             when 'r' then _replace()
             when 's' then _save()
+            when 't' then _ask_assistant()
             when 'u' then _find_uses()
             when 'v' then
                 view.text.check_can_change()
@@ -1007,7 +1056,11 @@ namespace Editing is
         si
 
         // The list of what the editor can do beside the common keys.
-        _actions() -> CHOICES => CHOICES("Choose a letter", [
+        _actions() -> CHOICES => CHOICES("Choose a letter", (_common_actions ++ _assistant_actions) |> list(), false)
+
+        _assistant_actions: CHOICE[] => if assistant? then [CHOICE('q', "Ask the coding agent", "Ctrl-T", () => _ask_assistant())] else [] fi
+
+        _common_actions: CHOICE[] => [
             CHOICE('f', "Open a file", "Ctrl-O", () => list_files()),
             CHOICE('d', "Go to the declaration", "Ctrl-D, F12", () => _go_to_declaration()),
             CHOICE('u', "Uses of the name", "Ctrl-U, Shift-F12", () => _find_uses()),
@@ -1030,7 +1083,7 @@ namespace Editing is
             CHOICE('g', "Find next", "F3", () => _find_next(false)),
             CHOICE('v', "Find previous", "Shift-F3", () => _find_next(true)),
             CHOICE('y', "Delete the next word", "Ctrl-Delete", () => view.erase(view.after(true)))
-        ], false)
+        ]
 
         // The analysis if it has found problems. If not, there is a message that says why.
         _with_problems() -> ANALYSIS? is
@@ -1130,6 +1183,44 @@ namespace Editing is
             _panel = PANEL(if name.length > 0 then name else "the program" fi, OUTPUT(_read_beside(folder, EXPECTED)), !input?)
             _run_folder = folder
             runs.start(path, input)
+        si
+
+        _ask_assistant() is
+            if !assistant? then
+                _message = "there isn't a coding agent here"
+            elif _file.library_name? then
+                _message = "show one of the project's files to ask the coding agent"
+            else
+                _ask(Question.ASK_ASSISTANT, "")
+            fi
+        si
+
+        // Saves the project's files, because an agent can't change a file that has changes here, and then passes the request on.
+        _send_request(text: string) is
+            _after_save = () => _send_request(text)
+
+            if !_save_all() then
+                return
+            fi
+
+            _after_save = null
+
+            let problem = if let analysis = _analysis then analysis.at(view.cursor.line) else null fi
+            let is_selected = view.is_selected
+            let first = if is_selected then view.from.line else view.cursor.line fi
+
+            // A selection that ends at the start of a line doesn't have anything of that line.
+            let last = if !is_selected then first elif view.to.column == 0 then view.to.line - 1 else view.to.line fi
+
+            _message = "asking the coding agent"
+
+            assistant?.ask(
+                ASSISTANT_REQUEST(
+                    text, _file.path, first + 1, last + 1, if is_selected then view.selected else null fi, problem?.message),
+                why is
+                    _message = why ?? "the coding agent has your request"
+                    _is_answered = true
+                si)
         si
 
         _read_beside(folder: string, name: string) -> string? is
@@ -1518,6 +1609,8 @@ namespace Editing is
         // Closes the file that is shown, after it has asked about changes that aren't saved. The one that was shown before it is shown
         // again. If it is the only one, this quits.
         _close() is
+            _save_unasked(true)
+
             if _files.count == 1 then
                 _dropped.clear()
                 _quit()
@@ -1846,6 +1939,8 @@ namespace Editing is
 
         // Quits, after it has asked about each file with changes that aren't saved. It shows the file that it asks about.
         _quit() is
+            _save_unasked(true)
+
             if let file = _files |> find(f => f.view.text.is_changed /\ !_dropped.contains(f)) then
                 _show(file.path)
                 _ask(Question.SAVE_BEFORE_QUIT, "")
@@ -1920,6 +2015,16 @@ namespace Editing is
                     _edit_answer(key)
                 fi
             when Question.LINE then _answer_line(key)
+            when Question.ASK_ASSISTANT then
+                if key.code == IO.KeyCode.ENTER then
+                    _question = null
+
+                    if _typed.trim().length > 0 then
+                        _send_request(_typed.trim())
+                    fi
+                else
+                    _edit_answer(key)
+                fi
             when Question.SAVE_BEFORE_QUIT then
                 case key.character
                 when 'y', 'Y' then
@@ -2334,6 +2439,7 @@ namespace Editing is
             when Question.REPLACE_ONE then "Replace? y, n, a for all {_left} or Escape "
             when Question.RENAME then "Rename {_renamed} to: "
             when Question.LINE then "Go to line: "
+            when Question.ASK_ASSISTANT then "Ask the agent: "
             when Question.SAVE_BEFORE_QUIT, Question.SAVE_BEFORE_CLOSE then "Save the changes to {_name_of(_file)}? y, n or Escape "
             when Question.SAVE_AS then "Save as: "
             when Question.REPLACE_FILE then "{FOLDER.name_in(_folder, _save_path)} exists. Replace it? y or n "

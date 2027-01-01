@@ -1,0 +1,94 @@
+use default
+use IO.KeyCode
+
+// Keeps the requests, and answers each one at once.
+class ASSISTANT(why: string?): Editing.Assistant is
+    _why
+    requests: LIST[Editing.ASSISTANT_REQUEST]
+
+    // What the file had when the first request came.
+    saved: string
+
+    init(..) is
+        requests = LIST[Editing.ASSISTANT_REQUEST]()
+        saved = ""
+    si
+
+    ask(request: Editing.ASSISTANT_REQUEST, answer: (string?) -> void) is
+        if requests.count == 0 then
+            saved = IO.File.read_all_text(request.path)
+        fi
+
+        requests.add(request)
+        answer(_why)
+    si
+si
+
+// Edits a file with some keys, and returns the last row of the screen.
+last_row(source: string, assistant: Editing.Assistant?, keys: LIST[IO.Input?]) -> string is
+    let path = "{IO.Path.get_temp_file_name()}.txt"
+    let place = PLACE()
+
+    place.columns = 90
+    place.rows = 10
+    IO.File.write_all_text(path, source)
+
+    let terminal = TERMINAL(place.columns, place.rows)
+    let editor = Editing.EDITOR(Editing.DOCUMENT(path, place), PRESSED(keys, () is si), place, text => terminal.write(text))
+
+    editor.assistant = assistant
+    editor.run()
+    IO.File.delete(path)
+
+    return terminal[9].replace("[", "").replace("]", "").trim()
+si
+
+ask: LIST[IO.Input?] => pressed([control('t')])
+
+@test()
+a_request_has_the_line_and_the_files_are_saved_first() is
+    let assistant = ASSISTANT(null)
+    let row = last_row("one\ntwo", assistant, all([pressed([plain(KeyCode.DOWN)]), typed("x"), ask, typed("fix it\n")]))
+
+    assert assistant.requests.count == 1
+    assert assistant.saved =~ "one\nxtwo"
+
+    let request = assistant.requests[0]
+
+    assert request.text =~ "fix it"
+    assert request.line == 2 /\ request.last_line == 2
+    assert !request.selected? /\ !request.problem?
+    assert row.contains("the coding agent has your request")
+si
+
+@test()
+a_request_has_the_selection() is
+    let assistant = ASSISTANT(null)
+    let down = IO.Key(KeyCode.DOWN, '\u0000', true, false, false)
+
+    last_row("one\ntwo\nthree", assistant, all([pressed([down, down]), ask, typed("why?\n")]))
+
+    let request = assistant.requests[0]
+
+    assert request.line == 1 /\ request.last_line == 2
+    assert (request.selected ?? "") =~ "one\ntwo\n"
+si
+
+@test()
+the_reason_is_shown_if_the_agent_cannot_have_it() is
+    assert last_row("one", ASSISTANT("the agent is away"), all([ask, typed("fix it\n")])).contains("the agent is away")
+si
+
+@test()
+an_empty_request_is_not_sent() is
+    let assistant = ASSISTANT(null)
+
+    last_row("one", assistant, all([ask, typed(" \n"), ask, typed("fix"), pressed([plain(KeyCode.ESCAPE)])]))
+
+    assert assistant.requests.count == 0
+si
+
+@test()
+without_an_agent_there_is_nothing_to_ask() is
+    assert last_row("one", null, ask).contains("there isn't a coding agent here")
+si
