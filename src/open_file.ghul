@@ -31,7 +31,17 @@ namespace Editing is
         _time: Time.Stopwatch
         _wait: long
 
+        // The version of the text when that was last compared, and the time since it changed.
+        _version: int
+        _change_time: Time.Stopwatch
+
+        // The version of the text that couldn't be saved without the user, or -1.
+        _unsaved_version: int
+
         init(..) is
+            _version = document.text.version
+            _change_time = Time.Stopwatch.start_new()
+            _unsaved_version = -1
             path = IO.Path.get_full_path(document.path)
             view = VIEW(document.text)
             _time = Time.Stopwatch.start_new()
@@ -48,6 +58,45 @@ namespace Editing is
         /// Colors the text, if it is ghūl source.
         color(palette: PALETTE?) is
             coloring = if palette? /\ COLORING.can_color(path) then COLORING(view.text, palette) else null fi
+        si
+
+        /// Gives how many milliseconds are left until the text should be saved, or null if it has no changes to save. It's also null if
+        /// `save_unasked` couldn't save this text.
+        ///
+        /// - after: how many milliseconds after the last change that is
+        save_in(after: int) -> int? is
+            let version = view.text.version
+
+            if version != _version then
+                _version = version
+                _change_time.restart()
+            fi
+
+            if library_name? \/ !view.text.is_changed \/ version == _unsaved_version then
+                return null
+            fi
+
+            return int(max(0L, long(after) - _change_time.elapsed_milliseconds))
+        si
+
+        /// Saves the text, unless another program has changed the file too. After a failure, `save_in` is null until the text changes again.
+        ///
+        /// Gives why it couldn't, or null.
+        save_unasked() -> string? is
+            _unsaved_version = view.text.version
+
+            try
+                if document.is_changed_outside() then
+                    return "not saved: another program has changed the file too"
+                fi
+
+                document.save()
+                _unsaved_version = -1
+
+                return null
+            catch e: DocumentException
+                return e.message
+            yrt
         si
 
         /// Drops the changes that aren't saved, and loads what the file has now. Gives false if the file doesn't exist.

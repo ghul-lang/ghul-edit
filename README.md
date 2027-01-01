@@ -211,6 +211,10 @@ compiler can do. To run programs, set its `runner`:
 If your program has a coding agent, implement `Editing.Assistant` and set the editor's `assistant`. When the user presses Ctrl-T and types a
 request, the editor saves the project's files and gives your program the request, with the line, the selected text and the compiler's message for the line.
 
+To save files without Ctrl-S, set `saves_after` to a number of milliseconds. The editor then saves a file that long after the last change to it, and
+also when the user closes the file or quits. Ctrl-Z goes back past those saves too. If another program has changed the file, the editor doesn't save it
+until the user presses Ctrl-S.
+
 If you don't want the editor to use the mouse, set `uses_mouse` to false before you call `run`.
 
 If the compiler behind your connection reads files itself, implement the connection's `close` method: the editor calls it when the

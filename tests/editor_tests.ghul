@@ -495,3 +495,56 @@ the_systems_clipboard_is_used_if_there_is_one() is
     assert fifth.status.contains("can't paste: no") else fifth.status
     assert fifth.shown[0].contains("a") else fifth.shown[0]
 si
+
+// Edits a file with an editor that saves by itself. Between the keys it waits for as long as the editor asks for it.
+saves_unasked(content: string, milliseconds: int, keys: LIST[IO.Input?], change: (string) -> void) -> (saved: string, row: string) is
+    let path = "{IO.Path.get_temp_file_name()}.txt"
+    let place = PLACE()
+
+    place.columns = 90
+    place.rows = 10
+    IO.File.write_all_text(path, content)
+
+    let terminal = TERMINAL(place.columns, place.rows)
+    let editor = Editing.EDITOR(Editing.DOCUMENT(path, place), WAITING(keys, () is change(path) si), place, text => terminal.write(text))
+
+    editor.saves_after = milliseconds
+    editor.run()
+
+    let saved = IO.File.read_all_text(path)
+
+    IO.File.delete(path)
+
+    return (saved, terminal[9].replace("[", "").replace("]", "").trim())
+si
+
+@test()
+a_file_is_saved_a_while_after_the_last_change() is
+    let early mut = ""
+    let result = saves_unasked("one", 1000, typed("x"), path is early = IO.File.read_all_text(path) si)
+
+    assert early =~ "one"
+    assert result.saved =~ "xone"
+    assert !result.row.contains("*")
+si
+
+@test()
+undo_goes_back_past_a_save_that_nobody_asked_for() is
+    let keys = all([typed("x"), pause(), typed("y"), pause(), pressed([control('z')])])
+
+    assert saves_unasked("one", 0, keys, path is si).saved =~ "xone"
+    assert saves_unasked("one", 0, all([keys, pause(), pressed([control('z')])]), path is si).saved =~ "one"
+si
+
+@test()
+a_file_that_has_changed_outside_is_not_saved_unasked() is
+    let result = saves_unasked("one", 500, typed("x"), path is IO.File.write_all_text(path, "two") si)
+
+    assert result.saved =~ "two"
+    assert result.row.contains("another program has changed the file too")
+si
+
+@test()
+quitting_saves_changes_if_the_editor_saves_unasked() is
+    assert saves_unasked("one", 60_000, all([typed("x"), pressed([control('q')])]), path is si).saved =~ "xone"
+si

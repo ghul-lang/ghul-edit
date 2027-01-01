@@ -92,6 +92,10 @@ namespace Editing is
         /// Takes requests for a coding agent, or null if there isn't one. Set it before `run`.
         assistant: Assistant? public
 
+        /// How many milliseconds after the last change the editor saves a file by itself, or null if it only saves when the user asks. Undo
+        /// goes back past these saves too. Set it before `run`.
+        saves_after: int? public
+
         /// Whether the editor uses the mouse, if the terminal can report it. It does unless you change this before `run`.
         uses_mouse: bool public
 
@@ -390,6 +394,7 @@ namespace Editing is
 
                     _open_files()
                     _look_at_files()
+                    _save_unasked(false)
                     _measure()
                     _draw()
                 od
@@ -414,11 +419,18 @@ namespace Editing is
                     return null
                 fi
 
+                let save_in = _save_in
+
+                if save_in <= 0 then
+                    return null
+                fi
+
                 let is_waiting = (_checks? /\ _checks.is_waiting) \/ (_panel? /\ !_panel.ending?)
-                let time =
+                let time = min(
+                    save_in,
                     if is_waiting then REPLY_WAIT
                     elif _is_pointing then clamp(REST - int(_pointer_time.elapsed_milliseconds), REPLY_WAIT, max(left, REPLY_WAIT))
-                    else left fi
+                    else left fi)
 
                 if let input = _read(time) then
                     return input
@@ -430,6 +442,34 @@ namespace Editing is
             od
 
             return null
+        si
+
+        // How many milliseconds are left until a file should be saved without asking. The editor doesn't do that while it asks the user something.
+        _save_in: int is
+            let result mut = int.max_value
+
+            if let after = saves_after /\ !_question? then
+                for file in _files |> filter(f => !_dropped.contains(f)) do
+                    result = min(result, file.save_in(after) ?? result)
+                od
+            fi
+
+            return result
+        si
+
+        // Saves the files that should be saved by now, if the editor does that by itself.
+        //
+        // - is_early: also saves those that have just changed
+        _save_unasked(is_early: bool) is
+            if let after = saves_after /\ !_question? then
+                for file in _files do
+                    if let left = file.save_in(after) /\ (is_early \/ left <= 0) /\ !_dropped.contains(file) then
+                        if let why = file.save_unasked() then
+                            _message = why
+                        fi
+                    fi
+                od
+            fi
         si
 
         // Loads the files again that other programs have changed. Not the one that is shown while something is open that has places in
@@ -1569,6 +1609,8 @@ namespace Editing is
         // Closes the file that is shown, after it has asked about changes that aren't saved. The one that was shown before it is shown
         // again. If it is the only one, this quits.
         _close() is
+            _save_unasked(true)
+
             if _files.count == 1 then
                 _dropped.clear()
                 _quit()
@@ -1897,6 +1939,8 @@ namespace Editing is
 
         // Quits, after it has asked about each file with changes that aren't saved. It shows the file that it asks about.
         _quit() is
+            _save_unasked(true)
+
             if let file = _files |> find(f => f.view.text.is_changed /\ !_dropped.contains(f)) then
                 _show(file.path)
                 _ask(Question.SAVE_BEFORE_QUIT, "")

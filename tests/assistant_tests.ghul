@@ -64,7 +64,7 @@ si
 @test()
 a_request_has_the_selection() is
     let assistant = ASSISTANT(null)
-    let down = IO.Key(KeyCode.DOWN, '\0', true, false, false)
+    let down = IO.Key(KeyCode.DOWN, '\u0000', true, false, false)
 
     last_row("one\ntwo\nthree", assistant, all([pressed([down, down]), ask, typed("why?\n")]))
 
