@@ -208,6 +208,9 @@ that starts it. Your connection has to pass on every line that the compiler writ
 compiler can do. To run programs, set its `runner`:
 `command/runner.ghul` is one that uses the `ghul` command.
 
+If your program has a coding agent, implement `Editing.Assistant` and set the editor's `assistant`. When the user presses Ctrl-T and types a
+request, the editor saves the project's files and gives your program the request, with the line, the selected text and the compiler's message for the line.
+
 If you don't want the editor to use the mouse, set `uses_mouse` to false before you call `run`.
 
 If the compiler behind your connection reads files itself, implement the connection's `close` method: the editor calls it when the

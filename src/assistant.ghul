@@ -1,0 +1,22 @@
+namespace Editing is
+    /// Takes what the user asks a coding agent for while editing. A program implements it if it has such an agent.
+    trait Assistant open is
+        /// Passes a request on. The files of the project are saved first.
+        ///
+        /// - request: what the user asks for, and where
+        /// - answer: call this once, with null when the agent has the request, or with why it can't have it. You can call it later, from
+        ///   a task
+        ask(request: ASSISTANT_REQUEST, answer: (string?) -> void)
+    si
+
+    /// What the user asks for, and what was on the screen at the time.
+    ///
+    /// - text: what the user typed
+    /// - path: the whole path of the file that is shown
+    /// - line: the line of the cursor, from 1, or the first line of the selection
+    /// - last_line: the last line of the selection, or the same as `line`
+    /// - selected: the text that is selected, or null
+    /// - problem: what the compiler says about the line of the cursor, or null
+    class ASSISTANT_REQUEST(
+        text: string public, path: string public, line: int public, last_line: int public, selected: string? public, problem: string? public);
+si
