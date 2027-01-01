@@ -212,7 +212,7 @@ If your program has a coding agent, implement `Editing.Assistant` and set the ed
 request, the editor saves the project's files and gives your program the request, with the line, the selected text and the compiler's message for the line.
 
 To save files without Ctrl-S, set `saves_after` to a number of milliseconds. The editor then saves a file that long after the last change to it, and
-also when the user closes the file or quits. Ctrl-Z goes back past those saves too. If another program has changed the file, the editor doesn't save it
+also when the user closes the file or quits. With Ctrl-Z, the user can also undo changes from before those saves. If another program has changed the file, the editor doesn't save it
 until the user presses Ctrl-S.
 
 If you don't want the editor to use the mouse, set `uses_mouse` to false before you call `run`.
